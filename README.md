@@ -33,13 +33,16 @@ Arch Linux host (KVM/libvirt)
   - Backups live on a separate server (pg-backup, 10 GB disk `/pgbackup`), created later
   - Extending a logical volume online, snapshot of the clean state
 
-- [ ] [02 - Installation]
-  - PGDG repository, disabling the built-in PostgreSQL module
-  - Installing server packages with dnf
+- [x] [02 - Install Postgre]
+  - Official PGDG repository for Rocky 9, built-in PostgreSQL module disabled
+  - PostgreSQL 18 chosen: mature release (19 is only weeks old). Repositories of the other versions are disabled, so the major version cannot change by accident
+  - `postgresql18-server` installed with dnf; the service is installed but not initialized or started
 
-- [ ] [03 - Cluster initialization]
-  - Manual `initdb` as the postgres user
-  - Encoding, locale, data checksums, WAL segment size
+- [x] [03 - Cluster initialization]
+  - Disks prepared for PostgreSQL: owner `postgres`, mode 700, SELinux label `postgresql_db_t` (`semanage fcontext` + `restorecon`)
+  - Manual `initdb` as the postgres user: UTF-8, `en_US.UTF-8`, data checksums, WAL on a separate disk (`--waldir=/pgwal/18`)
+  - Secure authentication from the start (`peer` locally, `scram-sha-256` over the network)
+
 - [ ] [04 - Service and network access]
   - systemd unit, first `psql` connection
   - `postgresql.conf` (listen_addresses), `pg_hba.conf`
