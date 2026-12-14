@@ -43,10 +43,14 @@ Arch Linux host (KVM/libvirt)
   - Manual `initdb` as the postgres user: UTF-8, `en_US.UTF-8`, data checksums, WAL on a separate disk (`--waldir=/pgwal/18`)
   - Secure authentication from the start (`peer` locally, `scram-sha-256` over the network)
 
-- [ ] [04 - Service and network access]
-  - systemd unit, first `psql` connection
-  - `postgresql.conf` (listen_addresses), `pg_hba.conf`
-  - firewalld and SELinux
+- [x] [04 - Service and network access]
+  - systemd service enabled and started, first `psql` connection as `postgres` (peer authentication)
+  - `listen_addresses` limited to localhost and the VM address (not `*`)
+  - `pg_hba.conf` rule for the lab subnet only (`192.168.122.0/24`, `scram-sha-256`)
+  - firewalld: `postgresql` service opened
+  - Remote connection from the host with the admin role `manager`
+
+
 - [ ] [05 - Data directory internals]
   - `base/`, `global/`, `pg_wal/`, `PG_VERSION`, `pg_control`
   - `pg_controldata`, `pg_waldump`, WAL segments as real files
