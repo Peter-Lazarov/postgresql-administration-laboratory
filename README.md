@@ -57,14 +57,18 @@ Arch Linux host (KVM/libvirt)
   - `pg_waldump`: INSERT and COMMIT records of one change, full page write after a checkpoint
   - Relation to shared buffers, WAL buffers and checkpoints (change in memory, WAL on commit, data file at checkpoint)
 
-- [x] [06 - Roles and databases](Actions.md#06---roles-and-databases)
+- [x] [06 - Roles and databases]
   - Owner, application and read-only roles; database owned by a non-login group role
   - Table and schema privileges (`GRANT`), tested with real `permission denied` errors
   - `pg_hba.conf` narrowed: application roles only to their own database, admin role separate
 
-- [ ] [07 - Backup and restore]
-  - Logical: `pg_dump`, `pg_dumpall`, `pg_restore`
-  - Physical: `pg_basebackup`
+- [x] [07 - Backup and restore]
+  - Logical: `pg_dump` of one database, restored into a new database and compared by row counts; one schema restored after an accidental `DROP TABLE`
+  - `pg_dumpall --globals-only` for the roles (contains password hashes, kept out of git)
+  - Dedicated backup role with `REPLICATION` and its own `pg_hba.conf` rule
+  - Physical: `pg_basebackup` (tar, compressed, WAL streamed), checked with `pg_verifybackup`
+  - Backups are stored on the host, outside the VM and outside the repository
+
 - [ ] [08 - WAL archiving and PITR]
   - `archive_mode`, `archive_command`, `restore_command`
   - Point-in-time recovery to a chosen timestamp

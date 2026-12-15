@@ -973,6 +973,124 @@ sudo virsh snapshot-create-as rocky9-a clean-06-roles
 
 ```
 
+# 07 - Backup and restore
+```bash
+## Two Types of Backups
+
+Since WAL (Write-Ahead Log) is shared across the entire cluster, there are two main types of backups:
+
+1. Logical (`pg_dump`)
+   - What it copies: The contents of a single database as SQL commands and data.
+   - Best suited for: Small databases, migrating to a different version or server, restoring a single database or table, and taking backups before risky changes.
+   - Restore speed: Slower (re-executes everything from scratch).
+
+2. Physical (`pg_basebackup` / WAL + Archive)
+   - What it copies: The files of the entire cluster (all databases, roles, and configurations).
+   - Best suited for: Large databases, fast full restores, PITR (Point-in-Time Recovery), and replication.
+   - Restore speed: Fast (copies raw files directly).
+   - Production setup: Typically combined with a nightly physical backup (using tools like `pgBackRest`) plus WAL archiving for point-in-time recovery.
+
+> The Golden Rule: A backup that hasn't been tested with a restore is not a backup. Always test restoring at every step.
+```
+
+
+## Logical backup on (Arch linux at host machine)
+
+```bash
+# Create a folder for backups (outside the git repository)
+mkdir -p ~/pg-backups
+
+# Dump the shop database over the network in custom format (compressed, supports selective restore)
+pg_dump -h 192.168.122.28 -U manager -d shop -Fc -f ~/pg-backups/shop_$(date +%F).dump
+
+# Check that the file exists and see its size
+ls -lh ~/pg-backups
+
+# List what is inside the dump (tables, sequences, data, permissions)
+pg_restore --list ~/pg-backups/shop_$(date +%F).dump
+```
+
+## Logical restore on (Arch linux at host machine)
+```bash
+# Create an empty database for the test restore
+psql -h 192.168.122.28 -U manager -d postgres -c "CREATE DATABASE shop_restore;"
+
+# Restore the dump into it (tables, data, sequences, permissions)
+pg_restore -h 192.168.122.28 -U manager -d shop_restore ~/pg-backups/shop_$(date +%F).dump
+
+# Count rows in the original database
+psql -h 192.168.122.28 -U manager -d shop -c "SELECT (SELECT count(*) FROM products) AS products, (SELECT count(*) FROM sales.orders) AS orders;"
+
+# Count rows in the restored database (the numbers must be identical)
+psql -h 192.168.122.28 -U manager -d shop_restore -c "SELECT (SELECT count(*) FROM products) AS products, (SELECT count(*) FROM sales.orders) AS orders;"
+```
+
+## Logical backup for the roles on (Arch linux at host machine)
+```bash
+# Dump only the roles and tablespaces of the whole cluster (no databases)
+pg_dumpall -h 192.168.122.28 -U manager --globals-only -f ~/pg-backups/globals_$(date +%F).sql
+
+# The file contains password hashes, so only you may read it
+chmod 600 ~/pg-backups/globals_$(date +%F).sql
+
+# Show the role definitions inside (without the hashes)
+grep -E "^(CREATE|ALTER) ROLE" ~/pg-backups/globals_$(date +%F).sql | cut -c1-90
+```
+
+## Simulate the accident: somebody drops the orders table
+
+```bash
+psql -h 192.168.122.28 -U manager -d shop -c "DROP TABLE sales.orders;"
+
+# Confirm it is gone (expect: relation "sales.orders" does not exist)
+psql -h 192.168.122.28 -U manager -d shop -c "SELECT * FROM sales.orders;"
+
+# Restore only the sales schema objects from the backup (table, sequence, data, permissions)
+pg_restore -h 192.168.122.28 -U manager -d shop -n sales ~/pg-backups/shop_$(date +%F).dump
+
+# Check that the data is back
+psql -h 192.168.122.28 -U manager -d shop -c "SELECT * FROM sales.orders;"
+
+# Check that the permissions are back too (shop_app should have "ar")
+psql -h 192.168.122.28 -U manager -d shop -c "\dp sales.orders"
+```
+
+## Preparation before physical backup on (Rocky linux in virtual machine)
+```bash
+# Create a dedicated backup role (can log in and take physical backups, nothing else)
+sudo -u postgres psql -c "CREATE ROLE backup_user WITH LOGIN REPLICATION;"
+
+# Set its password at an interactive prompt
+sudo -u postgres psql -c "\password backup_user"
+
+# Allow replication connections for this role from the lab subnet only
+echo "host    replication    backup_user    192.168.122.0/24    scram-sha-256" | sudo -u postgres tee -a /var/lib/pgsql/18/data/pg_hba.conf
+
+# Reload the configuration
+sudo systemctl reload postgresql-18
+
+# Check the rules for the lab subnet (the error column must be empty)
+sudo -u postgres psql -c "SELECT line_number, database, user_name, address, error FROM pg_hba_file_rules WHERE address LIKE '192.168%';"
+```
+
+## Physical backup with pg_basebackup on (Rocky linux in virtual machine)
+```bash
+# Take a physical backup of the whole cluster: tar format (-Ft), compressed (-z), WAL streamed during the backup (-Xs), with progress (-P)
+pg_basebackup -h 192.168.122.28 -U backup_user -D ~/pg-backups/base_$(date +%F) -Ft -z -Xs -P
+
+# List the files of the backup and their sizes
+ls -lh ~/pg-backups/base_$(date +%F)
+
+# Verify the backup against its manifest (checks that every file is present and has the right checksum)
+pg_verifybackup -n ~/pg-backups/base_$(date +%F)
+```
+
+## Snapshot
+```bash
+sudo virsh snapshot-create-as rocky9-a clean-07-backups
+```
+
+
 
 
 
@@ -984,18 +1102,7 @@ sudo virsh snapshot-create-as rocky9-a clean-06-roles
 ```bash
 
 ```
-```bash
 
-```
-```bash
-
-```
-```bash
-
-```
-```bash
-
-```
 ```bash
 
 ```
@@ -1003,3 +1110,16 @@ sudo virsh snapshot-create-as rocky9-a clean-06-roles
 
 ```
 
+```bash
+
+```
+```bash
+
+```
+
+```bash
+
+```
+```bash
+
+```
