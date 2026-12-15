@@ -786,6 +786,195 @@ sudo virsh snapshot-list rocky9-a # check if exist
 ```
 
 
+# 06 - Roles and databases
+## Information
+```bash
+Cluster (one PostgreSQL server, port 5432)
+├── Roles (for whole cluster, writes in global/): postgres, manager, ...
+├── Base: postgres
+├── Base: laboratory
+│   └── Schema: public
+│       └── Table: test
+└── Base: shop
+    └── Schema: public
+
+- Owner role: Owns only the specific tables and performs schema changes (during new version deployments/migrations).
+- Application role: Reads and writes data, but cannot drop or alter tables.
+- Read-only (reporting) role: Only reads data. Used by analysts and reporting tools.
+- Administrative role (like your manager): Reserved strictly for DBAs and is never granted to applications.
+    controls the entire PostgreSQL server cluster.
+
+```
+
+## Roles
+
+```bash
+# Open psql as the postgres user
+sudo -u postgres psql
+```
+```sql
+-- Group role that will own the database and its tables (cannot log in)
+CREATE ROLE shop_owner NOLOGIN;
+
+-- Application role (can log in, read/write rights come in the next step)
+CREATE ROLE shop_app LOGIN;
+
+-- Reporting role (can log in, read-only rights come in the next step)
+CREATE ROLE shop_readonly LOGIN;
+
+-- Create the database, owned by shop_owner
+CREATE DATABASE shop OWNER shop_owner;
+
+-- Set the passwords at an interactive prompt (kept out of history and logs)
+\password shop_app
+\password shop_readonly
+
+-- List roles and databases to check the result
+\du
+\l
+
+-- Table 2
+-- Connect to the shop database
+\c shop
+
+-- Act as the owner role for the next commands
+SET ROLE shop_owner;
+
+-- Create a table and two rows, owned by shop_owner
+CREATE TABLE products (id serial PRIMARY KEY, name text, price numeric);
+INSERT INTO products (name, price) VALUES ('Coffee', 5.50), ('Tea', 3.20);
+
+-- Go back to the postgres role
+RESET ROLE;
+
+-- Allow both roles to connect and to see the objects in the public schema
+GRANT CONNECT ON DATABASE shop TO shop_app, shop_readonly;
+GRANT USAGE ON SCHEMA public TO shop_app, shop_readonly;
+
+-- The application can read and change rows (but not drop or alter the table)
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO shop_app;
+
+-- The application also needs the sequence behind the serial id, otherwise INSERT fails
+GRANT USAGE ON ALL SEQUENCES IN SCHEMA public TO shop_app;
+
+-- The reporting role can only read
+GRANT SELECT ON ALL TABLES IN SCHEMA public TO shop_readonly;
+
+-- Show the table privileges to check the result
+\dp products
+
+-- In the Access privileges column, you'll see short codes: r (read), a (add), w (write), and d (delete)
+```
+
+## Test the roles on (Arch linux at host machine)
+```bash
+psql -h 192.168.122.28 -U shop_app -d shop # Connect as the application role
+```
+```sql
+-- Should work: read, add and change rows
+SELECT * FROM products;
+INSERT INTO products (name, price) VALUES ('Milk', 2.10);
+UPDATE products SET price = 6.00 WHERE name = 'Coffee';
+
+-- Should FAIL: the application is not the owner of the table
+DROP TABLE products;
+
+-- Should FAIL: the application cannot create new tables in the public schema
+CREATE TABLE extra (id int);
+
+\q
+```
+
+```bash
+psql -h 192.168.122.28 -U shop_readonly -d shop # Connect as the reporting role
+```
+```sql
+-- Should work: read only
+SELECT * FROM products;
+
+-- Should FAIL: no right to add rows
+INSERT INTO products (name, price) VALUES ('Juice', 4.00);
+
+\q
+```
+
+
+## Roles lowering right at pg_hba.conf
+```bash
+# Add a rule: the shop roles may enter only the shop database
+echo "host    shop    shop_app,shop_readonly    192.168.122.0/24    scram-sha-256" | sudo -u postgres tee -a /var/lib/pgsql/18/data/pg_hba.conf
+
+# Add a rule: the admin role manager may enter any database
+echo "host    all     manager                   192.168.122.0/24    scram-sha-256" | sudo -u postgres tee -a /var/lib/pgsql/18/data/pg_hba.conf
+
+# Remove the old broad rule (all databases, all roles)
+sudo -u postgres sed -i -E '/^host\s+all\s+all\s+192\.168\.122\.0\/24\s+scram-sha-256$/d' /var/lib/pgsql/18/data/pg_hba.conf
+
+# Reload the configuration
+sudo systemctl reload postgresql-18
+
+# Check the rules for the lab subnet (the error column must be empty)
+sudo -u postgres psql -c "SELECT line_number, database, user_name, address, auth_method, error FROM pg_hba_file_rules WHERE address LIKE '192.168%';"
+```
+
+### on (Arch linux at host machine)
+```bash
+# Should work: shop_app enters its own database
+psql -h 192.168.122.28 -U shop_app -d shop -c "SELECT count(*) FROM products;"
+
+# Should FAIL: shop_app is not allowed to enter any other database
+psql -h 192.168.122.28 -U shop_app -d postgres
+```
+
+```text
+[peter@pg-primary ~]$ sudo -u postgres psql -c "SELECT line_number, database, user_name, address, auth_method, error FROM pg_hba_file_rules WHERE address LIKE '192.168%';"
+ line_number | database |        user_name         |    address    |  auth_method  | error 
+-------------+----------+--------------------------+---------------+---------------+-------
+         123 | {shop}   | {shop_app,shop_readonly} | 192.168.122.0 | scram-sha-256 | 
+         124 | {all}    | {manager}                | 192.168.122.0 | scram-sha-256 | 
+(2 rows)
+
+```
+
+## Schemas
+```bash
+# Open psql in the shop database as postgres
+sudo -u postgres psql -d shop
+```
+
+```sql
+-- Create a schema and a table in it, owned by shop_owner
+SET ROLE shop_owner;
+CREATE SCHEMA sales;
+CREATE TABLE sales.orders (id serial PRIMARY KEY, product_id int, qty int);
+RESET ROLE;
+
+-- Give the application access to the new schema; the read-only role gets nothing here
+GRANT USAGE ON SCHEMA sales TO shop_app;
+GRANT SELECT, INSERT ON sales.orders TO shop_app;
+GRANT USAGE ON SEQUENCE sales.orders_id_seq TO shop_app;
+
+-- List the schemas and the table privileges
+\dn
+\dp sales.orders
+\q
+
+```
+### on (Arch linux at host machine)
+```bash
+# Should work: the application can add and read orders
+psql -h 192.168.122.28 -U shop_app -d shop -c "INSERT INTO sales.orders (product_id, qty) VALUES (1, 2);"
+
+# Should FAIL: the read-only role has no access to the sales schema
+psql -h 192.168.122.28 -U shop_readonly -d shop -c "SELECT * FROM sales.orders;"
+
+# Snampshot
+sudo virsh snapshot-create-as rocky9-a clean-06-roles
+
+```
+
+
+
 
 
 
@@ -813,9 +1002,4 @@ sudo virsh snapshot-list rocky9-a # check if exist
 ```bash
 
 ```
-```bash
 
-```
-```bash
-
-```

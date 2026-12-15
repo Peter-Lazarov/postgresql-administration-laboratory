@@ -57,9 +57,11 @@ Arch Linux host (KVM/libvirt)
   - `pg_waldump`: INSERT and COMMIT records of one change, full page write after a checkpoint
   - Relation to shared buffers, WAL buffers and checkpoints (change in memory, WAL on commit, data file at checkpoint)
 
-- [ ] [06 - Roles and databases]
-  - Roles, privileges, databases, schemas
-  - Authentication methods (scram-sha-256)
+- [x] [06 - Roles and databases](Actions.md#06---roles-and-databases)
+  - Owner, application and read-only roles; database owned by a non-login group role
+  - Table and schema privileges (`GRANT`), tested with real `permission denied` errors
+  - `pg_hba.conf` narrowed: application roles only to their own database, admin role separate
+
 - [ ] [07 - Backup and restore]
   - Logical: `pg_dump`, `pg_dumpall`, `pg_restore`
   - Physical: `pg_basebackup`
@@ -81,4 +83,6 @@ Arch Linux host (KVM/libvirt)
 ## Problems and solutions
 /var/lib/pgsql #get labels automatically (restorecon)
 /pgwal and /pgbackup are not standart paths for this semanage fcontext + restorecon
+
+
 
