@@ -50,11 +50,13 @@ Arch Linux host (KVM/libvirt)
   - firewalld: `postgresql` service opened
   - Remote connection from the host with the admin role `manager`
 
+- [x] [05 - Data directory internals]
+  - Data directory layout: `base/`, `global/`, `pg_wal` (symlink to the WAL disk), `PG_VERSION`, `pg_control`
+  - `pg_controldata`: cluster state, checkpoint location, checksums, block and WAL segment size
+  - A table is a real file (`base/<database>/<file>`), a multiple of the 8 KB page size
+  - `pg_waldump`: INSERT and COMMIT records of one change, full page write after a checkpoint
+  - Relation to shared buffers, WAL buffers and checkpoints (change in memory, WAL on commit, data file at checkpoint)
 
-- [ ] [05 - Data directory internals]
-  - `base/`, `global/`, `pg_wal/`, `PG_VERSION`, `pg_control`
-  - `pg_controldata`, `pg_waldump`, WAL segments as real files
-  - Relation to shared buffers, WAL buffers and checkpoints
 - [ ] [06 - Roles and databases]
   - Roles, privileges, databases, schemas
   - Authentication methods (scram-sha-256)

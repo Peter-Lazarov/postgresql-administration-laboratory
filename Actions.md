@@ -493,14 +493,317 @@ sudo virsh snapshot-list rocky9-a # Check
 ```
 
 
+# 05 - Data directory internals
+
+## Postgre Files
+```bash
+# List the content of the data directory
+sudo ls -l /var/lib/pgsql/18/data
+
+# Show the major version of this cluster
+sudo cat /var/lib/pgsql/18/data/PG_VERSION
+
+# Show how much space the databases (base) and the shared tables (global) take
+sudo du -sh /var/lib/pgsql/18/data/base /var/lib/pgsql/18/data/global
+
+# Show the control file: cluster state, last checkpoint, WAL position, checksums
+sudo -u postgres /usr/pgsql-18/bin/pg_controldata /var/lib/pgsql/18/data
+```
+```text
+[peter@pg-primary ~]$ sudo ls -l /var/lib/pgsql/18/data
+total 68
+drwx------. 5 postgres postgres    33 Dec 13 22:32 base
+-rw-------. 1 postgres postgres    30 Dec 14 14:36 current_logfiles
+drwx------. 2 postgres postgres  4096 Dec 14 14:37 global
+drwx------. 2 postgres postgres    32 Dec 14 10:21 log
+drwx------. 2 postgres postgres     6 Dec 13 22:32 pg_commit_ts
+drwx------. 2 postgres postgres     6 Dec 13 22:32 pg_dynshmem
+-rw-------. 1 postgres postgres  5565 Dec 14 11:07 pg_hba.conf
+-rw-------. 1 postgres postgres  2681 Dec 13 22:32 pg_ident.conf
+drwx------. 4 postgres postgres    68 Dec 14 14:41 pg_logical
+drwx------. 4 postgres postgres    36 Dec 13 22:32 pg_multixact
+drwx------. 2 postgres postgres     6 Dec 13 22:32 pg_notify
+drwx------. 2 postgres postgres     6 Dec 13 22:32 pg_replslot
+drwx------. 2 postgres postgres     6 Dec 13 22:32 pg_serial
+drwx------. 2 postgres postgres     6 Dec 13 22:32 pg_snapshots
+drwx------. 2 postgres postgres     6 Dec 14 14:36 pg_stat
+drwx------. 2 postgres postgres     6 Dec 13 22:32 pg_stat_tmp
+drwx------. 2 postgres postgres    18 Dec 13 22:32 pg_subtrans
+drwx------. 2 postgres postgres     6 Dec 13 22:32 pg_tblspc
+drwx------. 2 postgres postgres     6 Dec 13 22:32 pg_twophase
+-rw-------. 1 postgres postgres     3 Dec 13 22:32 PG_VERSION
+lrwxrwxrwx. 1 postgres postgres     9 Dec 13 22:32 pg_wal -> /pgwal/18
+drwx------. 2 postgres postgres    18 Dec 13 22:32 pg_xact
+-rw-------. 1 postgres postgres   134 Dec 14 11:04 postgresql.auto.conf
+-rw-------. 1 postgres postgres 32689 Dec 13 22:32 postgresql.conf
+-rw-------. 1 postgres postgres    58 Dec 14 14:36 postmaster.opts
+-rw-------. 1 postgres postgres    98 Dec 14 14:36 postmaster.pid
+
+[peter@pg-primary ~]$ sudo -u postgres /usr/pgsql-18/bin/pg_controldata /var/lib/pgsql/18/data
+pg_control version number:            1800
+Catalog version number:               202506291
+Database system identifier:           7718889155867970541
+Database cluster state:               in production
+pg_control last modified:             Mon 14 Dec 2026 02:41:42 PM EET
+Latest checkpoint location:           0/181CDF0
+Latest checkpoint's REDO location:    0/181CD98
+Latest checkpoint's REDO WAL file:    000000010000000000000001
+Latest checkpoint's TimeLineID:       1
+Latest checkpoint's PrevTimeLineID:   1
+Latest checkpoint's full_page_writes: on
+Latest checkpoint's NextXID:          0:768
+Latest checkpoint's NextOID:          16391
+Latest checkpoint's NextMultiXactId:  1
+Latest checkpoint's NextMultiOffset:  0
+Latest checkpoint's oldestXID:        744
+Latest checkpoint's oldestXID's DB:   1
+Latest checkpoint's oldestActiveXID:  768
+Latest checkpoint's oldestMultiXid:   1
+Latest checkpoint's oldestMulti's DB: 1
+Latest checkpoint's oldestCommitTsXid:0
+Latest checkpoint's newestCommitTsXid:0
+Time of latest checkpoint:            Mon 14 Dec 2026 02:41:42 PM EET
+Fake LSN counter for unlogged rels:   0/3E8
+Minimum recovery ending location:     0/0
+Min recovery ending loc's timeline:   0
+Backup start location:                0/0
+Backup end location:                  0/0
+End-of-backup record required:        no
+wal_level setting:                    replica
+wal_log_hints setting:                off
+max_connections setting:              100
+max_worker_processes setting:         8
+max_wal_senders setting:              10
+max_prepared_xacts setting:           0
+max_locks_per_xact setting:           64
+track_commit_timestamp setting:       off
+Maximum data alignment:               8
+Database block size:                  8192
+Blocks per segment of large relation: 131072
+WAL block size:                       8192
+Bytes per WAL segment:                16777216
+Maximum length of identifiers:        64
+Maximum columns in an index:          32
+Maximum size of a TOAST chunk:        1996
+Size of a large-object chunk:         2048
+Date/time type storage:               64-bit integers
+Float8 argument passing:              by value
+Data page checksum version:           1
+Default char data signedness:         signed
+Mock authentication nonce:            700e113001c6faaac5d1aea4afe4f521d0c5e5ce68e7c5a581b07a66e8a0226c
+[peter@pg-primary ~]$ 
+
+            Latest checkpoint's REDO location: (0/181CD98)             Latest checkpoint location: 0/181CDF0 
+WAL---------*----------------------------------------------------------*--------------------------------------------
+                Transaction happening during the checkpoint                 Transaction happening after the checkpoint
+                (MUST BE REDONE)                                                    (MUST BE REDONE)
+                
+```
+```text
+The Directory:
+- base/ contains the databases (one folder per database OID)
+- global/ holds cluster-wide shared tables.
+- pg_wal is a symlink pointing to /pgwal/18, confirming that the WAL is indeed located on the second disk.
+- PG_VERSION is 3 bytes (18\n).
+- postmaster.pid contains the PID of the main process and indicates that the server is running.
+- postgresql.auto.conf is from 11:04: this is where listen_addresses is saved after we set it with ALTER SYSTEM. pg_hba.conf is from 11:07, when we added the authentication rule.
+pg_controldata:
+- in production and Data page checksum version: 1 confirm that the cluster is running and data checksums are enabled.
+- Database block size: 8192 is the page size (8 KB), and Bytes per WAL segment: 16777216 equals 16 MB per WAL file.
+- Latest checkpoint's REDO WAL file: 000000010000000000000001 is the name of the first WAL segment: 00000001 is the timeline, and the rest is the segment number.
+- wal_level: replica is the default value, which is sufficient for archiving and replication that we will set up later.
+
+```
+
+## Table
+```bash
+# Open psql as the postgres user
+sudo -u postgres psql
+
+-- Create a separate laboratory database and connect to it
+CREATE DATABASE laboratory;
+\c laboratory
+
+-- Create a table with 1000 rows
+CREATE TABLE test (id int, name text);
+INSERT INTO test SELECT g, 'row ' || g FROM generate_series(1, 1000) AS g;
+
+-- Show where the table file is (path relative to the data directory) and its size in bytes
+SELECT pg_relation_filepath('test'), pg_relation_size('test');
+
+\q
+
+```
+```text
+[peter@pg-primary ~]$ sudo ls -l /var/lib/pgsql/18/data/base
+total 48
+drwx------. 2 postgres postgres 8192 Dec 14 14:37 1
+drwx------. 2 postgres postgres 8192 Dec 14 14:52 16391
+drwx------. 2 postgres postgres 8192 Dec 13 22:32 4
+drwx------. 2 postgres postgres 8192 Dec 14 14:37 5
+[peter@pg-primary ~]$ sudo ls -l /var/lib/pgsql/18/data/base/16391/16392
+-rw-------. 1 postgres postgres 49152 Dec 14 14:52 /var/lib/pgsql/18/data/base/16391/16392
+[peter@pg-primary ~]$ 
+```
+```text
+- base/16391/16392 is the path to the table: 
+    16391 is the folder for the laboratory database,
+     and 16392 is the file for the test table.
+- The size 49152 is exactly 6 × 8192, meaning 1,000 rows take up 6 pages of 8 KB each. 
+    The file always grows in full pages.
+- The folders in base/ are the databases: 
+    1 is template1, 
+    4 is template0, 
+    5 is postgres. 
+    Verify this with SELECT oid, datname FROM pg_database;.
+```
+
+## WAL Files
+```bash
+# WAL files location (each file is 16 MB)
+sudo ls -l /pgwal/18
+
+# Show the current WAL position and the name of the file that contains it
+sudo -u postgres psql -c "SELECT pg_current_wal_lsn(), pg_walfile_name(pg_current_wal_lsn());"
+
+# Show only the last 5 heap records (the inserted rows) from the WAL file
+sudo -u postgres /usr/pgsql-18/bin/pg_waldump -p /pgwal/18 -r Heap 000000010000000000000001 | tail -5
+```
+```text
+[peter@pg-primary ~]$ sudo ls -l /pgwal/18
+total 32768
+-rw-------. 1 postgres postgres 16777216 Dec 14 14:58 000000010000000000000001
+-rw-------. 1 postgres postgres 16777216 Dec 14 14:58 000000010000000000000002
+drwx------. 2 postgres postgres        6 Dec 13 22:32 archive_status
+drwx------. 2 postgres postgres        6 Dec 13 22:32 summaries
+[peter@pg-primary ~]$ sudo -u postgres psql -c "SELECT pg_current_wal_lsn(), pg_walfile_name(pg_current_wal_lsn());"
+ pg_current_wal_lsn |     pg_walfile_name      
+--------------------+--------------------------
+ 0/1CB4C58          | 000000010000000000000001
+(1 row)
+
+[peter@pg-primary ~]$ sudo -u postgres /usr/pgsql-18/bin/pg_waldump -p /pgwal/18 -r Heap 000000010000000000000001 | tail -5
+pg_waldump: error: error in WAL record at 0/1CB4C20: invalid record length at 0/1CB4C58: expected at least 24, got 0
+rmgr: Heap        len (rec/tot):     67/    67, tx:        770, lsn: 0/01CB3FE8, prev 0/01CB3FA0, desc: INSERT off: 74, flags: 0x00, blkref #0: rel 1663/16391/16392 blk 5
+rmgr: Heap        len (rec/tot):     68/    68, tx:        770, lsn: 0/01CB4048, prev 0/01CB3FE8, desc: INSERT off: 75, flags: 0x00, blkref #0: rel 1663/16391/16392 blk 5
+rmgr: Heap        len (rec/tot):    603/   603, tx:        771, lsn: 0/01CB40F0, prev 0/01CB40B8, desc: INSERT off: 1, flags: 0x01, blkref #0: rel 1663/16391/2619 blk 0, blkref #1: rel 1663/16391/2619 fork vm blk 0
+rmgr: Heap        len (rec/tot):   1403/  1403, tx:        771, lsn: 0/01CB4390, prev 0/01CB4350, desc: INSERT off: 2, flags: 0x00, blkref #0: rel 1663/16391/2619 blk 0
+rmgr: Heap        len (rec/tot):    258/   258, tx:        771, lsn: 0/01CB4950, prev 0/01CB4910, desc: INPLACE off: 5; inval msgs: catcache 57 catcache 56 relcache 16392, blkref #0: rel 1663/16391/1259 blk 0
+[peter@pg-primary ~]$ 
+
+
+- Two WAL files of 16 MB each. ...01 is the current one, 
+    while ...02 is pre-allocated to prevent delays when the first one fills up. 
+    summaries/ is a new folder (introduced in version 17) used for incremental backups.
+- The error at the end of pg_waldump is expected behavior. 
+    The file is 16 MB, while only the beginning has been written to. 
+    The error occurs right at position 0/1CB4C58, 
+    which matches pg_current_wal_lsn() from the second command—marking 
+    the end of the recorded WAL data.
+- The INSERT records are our rows. rel 1663/16391/16392 
+    represents the tablespace/database/file, 
+    matching base/16391/16392 from earlier. 
+    blk 5 is the sixth page (zero-indexed), 
+    which is the last of the 6 pages we saw previously. 
+    off: 74 and 
+    off: 75 are the row offsets within that page. 
+    Transaction 770 is our 1,000-row INSERT.
+    Transaction 771 is not ours. 
+    It writes to rel .../2619 and .../1259, which are the system catalogs pg_statistic and pg_class. This is most likely autovacuum, which analyzed the table after the insert and updated its statistics (relcache 16392 refers to our table).
+
+```
+
+## One single change - tracked
+```bash
+# Remember the WAL position before the change
+START=$(sudo -u postgres psql -Atc "SELECT pg_current_wal_lsn();")
+
+# Make one change
+sudo -u postgres psql -d laboratory -c "INSERT INTO test VALUES (1001, 'row 1001');"
+
+# Remember the WAL position after the change
+END=$(sudo -u postgres psql -Atc "SELECT pg_current_wal_lsn();")
+echo $START $END
+
+# Show every WAL record written between the two positions (no filter this time)
+sudo -u postgres /usr/pgsql-18/bin/pg_waldump -p /pgwal/18 -s $START -e $END 000000010000000000000001
+
+# Checkpoint
+# Force a checkpoint: changed pages are written from shared buffers to the data files
+sudo -u postgres psql -c "CHECKPOINT;"
+
+# Compare with the earlier pg_controldata output: new checkpoint location and time
+sudo -u postgres /usr/pgsql-18/bin/pg_controldata /var/lib/pgsql/18/data | grep -E "Latest checkpoint(location|.s REDO location)|Time of latest checkpoint"
+```
+
+```text
+[peter@pg-primary ~]$ START=$(sudo -u postgres psql -Atc "SELECT pg_current_wal_lsn();")
+[sudo] password for peter: 
+[peter@pg-primary ~]$ sudo -u postgres psql -d laboratory -c "INSERT INTO test VALUES (1001, 'row 1001');"
+INSERT 0 1
+[peter@pg-primary ~]$ END=$(sudo -u postgres psql -Atc "SELECT pg_current_wal_lsn();")
+echo $START $END
+0/1CB4C58 0/1CB5A18
+[peter@pg-primary ~]$ sudo -u postgres /usr/pgsql-18/bin/pg_waldump -p /pgwal/18 -s $START -e $END 000000010000000000000001
+rmgr: Heap        len (rec/tot):     54/  3422, tx:        772, lsn: 0/01CB4C58, prev 0/01CB4C20, desc: INSERT off: 76, flags: 0x00, blkref #0: rel 1663/16391/16392 blk 5 FPW
+rmgr: Transaction len (rec/tot):     34/    34, tx:        772, lsn: 0/01CB59B8, prev 0/01CB4C58, desc: COMMIT 2026-12-14 15:58:53.813329 EET
+rmgr: Standby     len (rec/tot):     50/    50, tx:          0, lsn: 0/01CB59E0, prev 0/01CB59B8, desc: RUNNING_XACTS nextXid 773 latestCompletedXid 772 oldestRunningXid 773
+[peter@pg-primary ~]$ sudo -u postgres psql -c "CHECKPOINT;"
+CHECKPOINT
+[peter@pg-primary ~]$ sudo -u postgres /usr/pgsql-18/bin/pg_controldata /var/lib/pgsql/18/data | grep -E "Latest checkpoint(location|.s REDO location)|Time of latest checkpoint"
+Latest checkpoint's REDO location:    0/1CB5A18
+Time of latest checkpoint:            Mon 14 Dec 2026 04:01:28 PM EET
+
+
+- The first record is a Heap INSERT at 0/1CB4C58, right at the START position, followed by COMMIT (transaction 772). This is the row with id 1001.
+- The FPW flag and the size 3422 are the most interesting part. 
+    A single small row wrote almost the entire page into the WAL (rec 54 bytes, total 3422). 
+    This is a full page write: 
+        the first modification to a page after a checkpoint writes its entire image. 
+        This protects against torn pages, as PostgreSQL writes in 8 KB blocks while the disk does not guarantee atomic writes of the whole page at once. This mode is enabled (full_page_writes: on from pg_controldata).
+        The page had previously been flushed to disk by an automatic checkpoint, which is why it was written in full again during our INSERT.
+- RUNNING_XACTS is not ours. This is a periodic record of active transactions logged automatically by the server, which is why END appears after it.
+- Checkpoint: The previous one was at 0/181CDF0 (14:41), and the new one is at 0/1CB5A70 (16:01), immediately after the end of our records. The checkpoint itself is a WAL record, which is why its position is slightly past END.
+
+```
+
+## Shared buffers, WAL buffers
+```bash
+# The table file after the checkpoint: same size (the new row fits in the last page), newer modification time
+sudo ls -l --time-style=full-iso /var/lib/pgsql/18/data/base/16391/16392
+
+# The settings behind this: buffers in memory, checkpoint frequency, WAL size limit
+sudo -u postgres psql -c "SELECT name, setting, unit FROM pg_settings WHERE name IN ('shared_buffers','wal_buffers','checkpoint_timeout','max_wal_size','full_page_writes');"
+```
+
+## Snapshot on (Arch linux at host machine)
+```bash
+# Turn off the virtual machine and then run these commands
+sudo virsh snapshot-create-as rocky9-a clean-05-internals \
+  --description "Rocky 9.9, data and WAL disks mounted, static IP, SSH"
+
+sudo virsh snapshot-list rocky9-a # check if exist
+```
 
 
 
 
 
+```bash
 
+```
+```bash
 
+```
+```bash
 
+```
+```bash
+
+```
+```bash
+
+```
 ```bash
 
 ```
