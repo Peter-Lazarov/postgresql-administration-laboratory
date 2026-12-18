@@ -968,7 +968,7 @@ psql -h 192.168.122.28 -U shop_app -d shop -c "INSERT INTO sales.orders (product
 # Should FAIL: the read-only role has no access to the sales schema
 psql -h 192.168.122.28 -U shop_readonly -d shop -c "SELECT * FROM sales.orders;"
 
-# Snampshot
+# Snapshot
 sudo virsh snapshot-create-as rocky9-a clean-06-roles
 
 ```
@@ -1073,7 +1073,7 @@ sudo systemctl reload postgresql-18
 sudo -u postgres psql -c "SELECT line_number, database, user_name, address, error FROM pg_hba_file_rules WHERE address LIKE '192.168%';"
 ```
 
-## Physical backup with pg_basebackup on (Rocky linux in virtual machine)
+## Physical backup with pg_basebackup on (Arch linux at host machine)
 ```bash
 # Take a physical backup of the whole cluster: tar format (-Ft), compressed (-z), WAL streamed during the backup (-Xs), with progress (-P)
 pg_basebackup -h 192.168.122.28 -U backup_user -D ~/pg-backups/base_$(date +%F) -Ft -z -Xs -P
@@ -1090,10 +1090,300 @@ pg_verifybackup -n ~/pg-backups/base_$(date +%F)
 sudo virsh snapshot-create-as rocky9-a clean-07-backups
 ```
 
+# 08 - WAL archiving and PITR
+```text
+                                                                    WAL constant archive
+----*--------------------------------------------*-*--------------------------------------- time
+    10:28 - base backup                          |  11:20 - Drop Table shop
+                                                 11:19 - Recovery target time (Point in time)
+
+
+pg-primarty                                   /srv/pg-archive/wal
+on (Rocky linux in virtual machine)           on (Arch linux at host machine)
+*---------------------------------------------*
+
+```
+
+## Setting SSH server on (Arch linux at host machine)
+```bash
+# Install openshh
+sudo pacman -S --needed openssh
+
+# User for receiving WAL files only
+sudo useradd -m -s /bin/bash pgarchive
+sudo passwd -l pgarchive
+
+# Folder for the WAL Archive
+sudo mkdir -p /srv/pg-archive/wal
+# Make pgarchive user owner of folder
+sudo chown pgarchive:pgarchive /srv/pg-archive/wal
+sudo chmod 750 /srv/pg-archive/wal
+# Give permissions of peter to read this folder
+sudo usermod -aG pgarchive peter
+
+# Configuration file for ssh
+# Accept connection only from virtual network 192.168.122.1
+# Allow only user pgarchive
+sudo tee /etc/ssh/sshd_config.d/99-pgarchive.conf <<'EOF'
+ListenAddress 192.168.122.1
+PasswordAuthentication no
+AllowUsers pgarchive
+EOF
+
+sudo ssh-keygen -A
+sudo sshd -t # Check the configuration for errors (no output means it is fine)
+sudo systemctl start sshd # Start the SSH server for this session only (start, not enable: it will not return after a reboot)
+sudo ss -tlnp | grep ':22' # Check that it listens only on 192.168.122.1
+
+```
+
+## generate SSH key for Postgre on (Rocky linux in virtual machine)
+```bash
+# SSH folder for the postgres user (its home is /var/lib/pgsql, on the data disk)
+sudo -u postgres mkdir -p -m 700 /var/lib/pgsql/.ssh
+
+# Key pair without a passphrase, because the server uses it unattended
+sudo -u postgres ssh-keygen -t ed25519 -N "" -C "postgres@pg-primary" -f /var/lib/pgsql/.ssh/id_ed25519
+
+# Show the public key (copy the whole line)
+sudo cat /var/lib/pgsql/.ssh/id_ed25519.pub
+```
+
+## Public key add on (Arch linux at host machine)
+```bash
+# Allow this key for pgarchive; "restrict" disables everything but file transfer, "from" allows only the VM address
+sudo -u pgarchive mkdir -m 700 /home/pgarchive/.ssh
+echo 'restrict,from="192.168.122.28" PASTE_KEY_HERE' | sudo -u pgarchive tee /home/pgarchive/.ssh/authorized_keys
+sudo -u pgarchive chmod 600 /home/pgarchive/.ssh/authorized_keys
+```
+
+## Test the SSH connection on (Rocky linux in virtual machine)
+```bash
+# First connection: remembers the fingerprint of the Arch host (accept-new), then prints a message
+sudo -u postgres ssh -o StrictHostKeyChecking=accept-new pgarchive@192.168.122.1 'echo connection ok; hostname'
+
+# Copy a test file into the archive folder
+sudo -u postgres scp -q /etc/hostname pgarchive@192.168.122.1:/srv/pg-archive/wal/test-file
+```
+
+### Test if the file exist on (Arch linux at host machine)
+```bash
+# The test file must be there
+sudo ls -la /srv/pg-archive/wal
+
+# Remove the test file
+sudo -u pgarchive rm /srv/pg-archive/wal/test-file
+```
+
+## Activate the WAL archiving in Postgre on (Rocky linux in virtual machine)
+```bash
+# Open psql as the postgres user
+sudo -u postgres psql
+```
+
+```sql
+-- Turn archiving on (this setting needs a restart)
+ALTER SYSTEM SET archive_mode = 'on';
+
+-- The command PostgreSQL runs for every finished WAL file: 
+-- %p is the file path, 
+-- %f is the file name
+-- First check that the file is not already in the archive (never overwrite), then copy it
+ALTER SYSTEM SET archive_command = 'ssh -o BatchMode=yes pgarchive@192.168.122.1 "test ! -f /srv/pg-archive/wal/%f" && scp -q -o BatchMode=yes %p pgarchive@192.168.122.1:/srv/pg-archive/wal/%f';
+
+\q
+```
+
+## Database restart and forced test for archiving on (Rocky linux in virtual machine)
+```bash
+# Restart the service so archive_mode takes effect
+sudo systemctl restart postgresql-18
+
+# Check that archiving is on
+sudo -u postgres psql -c "SHOW archive_mode;"
+
+# Close the current WAL file, so it is archived right away
+sudo -u postgres psql -c "SELECT pg_switch_wal();"
+
+# Archiver statistics: archived_count must grow, failed_count must stay 0
+sudo -u postgres psql -c "SELECT archived_count, last_archived_wal, last_archived_time, failed_count, last_failed_wal FROM pg_stat_archiver;"
+```
 
 
 
 
+## Check for arrived WAL archives on (Arch linux at host machine)
+```bash
+# Activate the new group in this terminal (or open a new one)
+newgrp pgarchive
+
+# The archived WAL files (each one is 16 MB)
+ls -lh /srv/pg-archive/wal
+```
+
+## Full base backup for PITR on (Arch linux at host machine)
+```bash
+# Take a new base backup as a ready-to-use data directory (plain format), WAL streamed, with progress and a label
+pg_basebackup -h 192.168.122.28 -U backup_user -D ~/pg-backups/base_pitr -Fp -Xs -P -l "pitr-base-$(date +%F)"
+
+# Verify the backup against its manifest
+pg_verifybackup ~/pg-backups/base_pitr
+
+# Show where the backup starts: the first WAL file needed to restore it, and the start time
+head -5 ~/pg-backups/base_pitr/backup_label
+```
+
+## Simulation of data change - accidentally on (Arch linux at host machine)
+```bash
+psql -h 192.168.122.28 -U manager -d shop
+```
+```sql
+-- A change made AFTER the base backup (it exists only in the WAL archive)
+INSERT INTO products (name, price) VALUES ('Sugar', 1.80);
+
+-- Remember this moment: this is the time we want to return to (copy the value)
+SELECT now();
+
+-- Wait 10 seconds so that the accident clearly has a later time
+SELECT pg_sleep(10);
+
+-- The accident: all products are deleted by mistake (no WHERE clause)
+DELETE FROM products;
+
+-- Confirm the damage (the result must be 0)
+SELECT count(*) FROM products;
+
+-- Close the current WAL file so that the accident is archived too
+SELECT pg_switch_wal();
+
+\q
+```
+## Check the new WAL files after on (Arch linux at host machine)
+```bash
+# Archived WAL files: expect ...08 and newer (the one with the accident is the newest)
+ls -lh /srv/pg-archive/wal
+```
+
+
+
+
+## Second check on archive status on (Rocky linux in virtual machine)
+```bash
+# failed_count must still be 0
+sudo -u postgres psql -c "SELECT archived_count, last_archived_wal, failed_count FROM pg_stat_archiver;"
+```
+```bash
+# Check is statement logging enabled? (default is "none")
+sudo -u postgres psql -c "SHOW log_statement;"
+
+# Search all server logs for the DELETE (expect: nothing found)
+sudo grep -ri "delete" /var/lib/pgsql/18/data/log/ | tail -5
+
+```
+
+
+
+
+## Search transaction that caused the problem in the WAL files on (Arch linux at host machine)
+```bash
+psql -h 192.168.122.28 -U manager -d shop -c "SELECT pg_relation_filepath('products');"
+
+# Show INSERT, DELETE and COMMIT records of the newest archived file (only pgarchive can read it)
+sudo -u pgarchive pg_waldump -r Heap -r Transaction /srv/pg-archive/wal/00000001000000000000000A | grep -E "INSERT|DELETE|COMMIT"
+
+    # Remove the old test file from the archive folder (a leftover of the SSH test)
+    sudo -u pgarchive rm /srv/pg-archive/wal/test-file
+
+# COMMIT 2026-12-18 19:05:35.552993 EET
+# my point in time must be COMMIT 2026-12-18 19:05:42 EET
+# COMMIT 2026-12-18 19:05:45.559146 EET
+```
+
+## Preparation for restoring of the archive before incident on (Arch linux at host machine)
+```bash
+# Check that the base backup exists and starts in a WAL file that is in the archive (expect ...09)
+head -5 ~/pg-backups/base_pitr/backup_label
+
+# Work on a copy, so the base backup stays untouched and can be reused
+cp -a ~/pg-backups/base_pitr ~/pg-restore
+chmod 700 ~/pg-restore
+
+# Take a readable copy of the WAL archive (archived files are readable only by pgarchive)
+sudo cp -r /srv/pg-archive/wal ~/pg-restore-wal
+sudo chown -R peter:peter ~/pg-restore-wal
+
+# Empty postgresql.auto.conf: it carries the VM's network and archiving settings, we must not inherit them
+: > ~/pg-restore/postgresql.auto.conf
+
+# Allow local password authentication (scram-sha-256) for local socket connections
+sed -i 's/^\(local\s\+all\s\+all\s\+\)peer/\1scram-sha-256/' ~/pg-restore/pg_hba.conf
+
+# Settings of the test instance: own port, no network, no archiving, recovery up to the chosen time
+cat >> ~/pg-restore/postgresql.conf <<'EOF'
+
+# --- test restore ---
+port = 5433
+listen_addresses = ''
+unix_socket_directories = '/tmp'
+archive_mode = off
+restore_command = 'cp /home/peter/pg-restore-wal/%f %p'
+recovery_target_time = '2026-12-18 19:05:42+02'
+recovery_target_inclusive = off
+recovery_target_action = 'pause'
+EOF
+
+# Ask PostgreSQL to start in recovery mode (without this file it would ignore the target time)
+touch ~/pg-restore/recovery.signal
+
+# Check the result
+tail -9 ~/pg-restore/postgresql.conf
+wc -c ~/pg-restore/postgresql.auto.conf
+ls ~/pg-restore-wal ~/pg-restore/recovery.signal
+```
+
+## Start the test instance and verify recovery on (Arch linux at host machine)
+```bash
+# Check that PostgreSQL 18 server binaries are installed on Arch
+pg_ctl --version
+
+# Start the test instance in recovery mode with a dedicated log file
+pg_ctl -D ~/pg-restore -l ~/pg-restore.log start
+
+# Inspect the actual PostgreSQL log inside the data directory to verify the recovery pause
+cat ~/pg-restore/log/*.log
+
+# Connect via /tmp socket on port 5433 (will prompt for manager's password) and check products
+psql -h /tmp -p 5433 -U manager -d shop -c "SELECT * FROM products;"
+```
+
+## Recover the database into the production server on (Arch linux at host machine)
+```bash
+# Dump only the data of the 'products' table from the paused test instance (port 5433)
+pg_dump -h /tmp -p 5433 -U manager -d shop -t products --data-only > ~/products_recovered.sql
+
+# Import the recovered rows back into the live database on the VM
+psql -h 192.168.122.28 -U manager -d shop -f ~/products_recovered.sql
+
+# Verify the live table now has all 4 products
+psql -h 192.168.122.28 -U manager -d shop -c "SELECT * FROM products;"
+```
+
+## Delete the temporary restored database on (Arch linux at host machine)
+```bash
+# Stop the temporary PostgreSQL test instance
+pg_ctl -D ~/pg-restore stop
+
+# Remove the temporary restore directory, copied WAL files, log, and SQL dump
+rm -rf ~/pg-restore ~/pg-restore-wal ~/pg-restore.log ~/products_recovered.sql
+
+# Verify that the original base backup and WAL archive remain untouched
+ls -lh ~/pg-backups/base_pitr/backup_label /srv/pg-archive/wal
+```
+
+## Snapshot
+```bash
+sudo virsh snapshot-create-as rocky9-a clean-08-pitr
+```
 
 
 ```bash
@@ -1102,24 +1392,39 @@ sudo virsh snapshot-create-as rocky9-a clean-07-backups
 ```bash
 
 ```
-
 ```bash
 
 ```
 ```bash
 
 ```
-
 ```bash
 
 ```
 ```bash
 
 ```
-
 ```bash
 
 ```
 ```bash
 
 ```
+```bash
+
+```
+```bash
+
+```
+```bash
+
+```
+```bash
+
+```
+```bash
+
+```
+
+
+

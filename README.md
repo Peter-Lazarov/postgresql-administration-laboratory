@@ -69,9 +69,13 @@ Arch Linux host (KVM/libvirt)
   - Physical: `pg_basebackup` (tar, compressed, WAL streamed), checked with `pg_verifybackup`
   - Backups are stored on the host, outside the VM and outside the repository
 
-- [ ] [08 - WAL archiving and PITR]
-  - `archive_mode`, `archive_command`, `restore_command`
-  - Point-in-time recovery to a chosen timestamp
+- [x] [08 - WAL archiving and PITR]
+  - Continuous WAL archiving from the VM to the host via SSH (`archive_mode = on`, `archive_command`), verified with `pg_switch_wal()` and `pg_stat_archiver`
+  - Base backup taken in plain format (`pg_basebackup -Fp -Xs`) and verified with `pg_verifybackup`
+  - Inspected WAL records with `pg_waldump` to pinpoint exact transaction `COMMIT` timestamps before and after an accidental `DELETE`
+  - Isolated PITR on the host (custom port, `listen_addresses = ''`, `archive_mode = off`, `postgresql.auto.conf` cleared) using `recovery.signal`, `restore_command`, `recovery_target_time`, and `recovery_target_action = 'pause'`
+  - Surgical recovery: extracted the restored table from the paused test instance (`pg_dump --data-only`) and imported it back into the live VM database
+
 - [ ] [09 - Streaming replication]
   - Second VM as a standby, replication slots
   - Promotion, failover test, `pg_rewind`
