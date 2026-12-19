@@ -32,7 +32,7 @@ Key points is
 - don't create root user
 - User Creation and set for it "Make this user administrator"
 
-## First check on (Rocky linux in virtual machine)
+## First check on Primary (in virtual machine 1)
 ```bash
 cat /etc/os-release # Rocky 9.9
 ip -br a
@@ -98,12 +98,12 @@ sudo iptables -I FORWARD -o virbr0 -j ACCEPT
 ```
 
 
-## Update and main checkings
+## Update and main checkings on Primary (in virtual machine 1)
 ```bash
 sudo dnf update -y
 sudo reboot
 timedatectl # Europe/Sofia, "System clock synchronized: yes"
-systemctl status chronyd # в Rocky е включен по подразбиране
+systemctl status chronyd # in Rocky is set on by defaut
 getenforce # Enforcing
 sudo systemctl status firewalld
 sudo firewall-cmd --list-all
@@ -123,6 +123,7 @@ sudo firewall-cmd --list-all
 ### Drive 10GB for Postgre data
 ```bash
 # Create volumes
+lsblk # to see drive names/letters
 sudo pvcreate /dev/vdb
 sudo vgcreate vg_pgdata /dev/vdb
 sudo lvcreate -L 8G -n lv_pgdata vg_pgdata
@@ -463,7 +464,7 @@ cockpit dhcpv6-client postgresql ssh
 
 
 ## Test connection from the host 
-### on (Rocky linux in virtual machine)
+### on Primary (in virtual machine 1)
 ```bash
 # Create an admin role for the laboratory
 sudo -u postgres psql -c "CREATE ROLE manager WITH LOGIN SUPERUSER;"
@@ -780,7 +781,7 @@ sudo -u postgres psql -c "SELECT name, setting, unit FROM pg_settings WHERE name
 ```bash
 # Turn off the virtual machine and then run these commands
 sudo virsh snapshot-create-as rocky9-a clean-05-internals \
-  --description "Rocky 9.9, data and WAL disks mounted, static IP, SSH"
+  --description "Rocky 9.9, 05 - Data directory internals"
 
 sudo virsh snapshot-list rocky9-a # check if exist
 ```
@@ -1055,7 +1056,7 @@ psql -h 192.168.122.28 -U manager -d shop -c "SELECT * FROM sales.orders;"
 psql -h 192.168.122.28 -U manager -d shop -c "\dp sales.orders"
 ```
 
-## Preparation before physical backup on (Rocky linux in virtual machine)
+## Preparation before physical backup on Primary (in virtual machine 1)
 ```bash
 # Create a dedicated backup role (can log in and take physical backups, nothing else)
 sudo -u postgres psql -c "CREATE ROLE backup_user WITH LOGIN REPLICATION;"
@@ -1099,7 +1100,7 @@ sudo virsh snapshot-create-as rocky9-a clean-07-backups
 
 
 pg-primarty                                   /srv/pg-archive/wal
-on (Rocky linux in virtual machine)           on (Arch linux at host machine)
+on Primary (in virtual machine 1)           on (Arch linux at host machine)
 *---------------------------------------------*
 
 ```
@@ -1137,7 +1138,7 @@ sudo ss -tlnp | grep ':22' # Check that it listens only on 192.168.122.1
 
 ```
 
-## generate SSH key for Postgre on (Rocky linux in virtual machine)
+## generate SSH key for Postgre on Primary (in virtual machine 1)
 ```bash
 # SSH folder for the postgres user (its home is /var/lib/pgsql, on the data disk)
 sudo -u postgres mkdir -p -m 700 /var/lib/pgsql/.ssh
@@ -1157,7 +1158,7 @@ echo 'restrict,from="192.168.122.28" PASTE_KEY_HERE' | sudo -u pgarchive tee /ho
 sudo -u pgarchive chmod 600 /home/pgarchive/.ssh/authorized_keys
 ```
 
-## Test the SSH connection on (Rocky linux in virtual machine)
+## Test the SSH connection on Primary (in virtual machine 1)
 ```bash
 # First connection: remembers the fingerprint of the Arch host (accept-new), then prints a message
 sudo -u postgres ssh -o StrictHostKeyChecking=accept-new pgarchive@192.168.122.1 'echo connection ok; hostname'
@@ -1175,7 +1176,7 @@ sudo ls -la /srv/pg-archive/wal
 sudo -u pgarchive rm /srv/pg-archive/wal/test-file
 ```
 
-## Activate the WAL archiving in Postgre on (Rocky linux in virtual machine)
+## Activate the WAL archiving in Postgre on Primary (in virtual machine 1)
 ```bash
 # Open psql as the postgres user
 sudo -u postgres psql
@@ -1194,7 +1195,7 @@ ALTER SYSTEM SET archive_command = 'ssh -o BatchMode=yes pgarchive@192.168.122.1
 \q
 ```
 
-## Database restart and forced test for archiving on (Rocky linux in virtual machine)
+## Database restart and forced test for archiving on Primary (in virtual machine 1)
 ```bash
 # Restart the service so archive_mode takes effect
 sudo systemctl restart postgresql-18
@@ -1267,7 +1268,7 @@ ls -lh /srv/pg-archive/wal
 
 
 
-## Second check on archive status on (Rocky linux in virtual machine)
+## Second check on archive status on Primary (in virtual machine 1)
 ```bash
 # failed_count must still be 0
 sudo -u postgres psql -c "SELECT archived_count, last_archived_wal, failed_count FROM pg_stat_archiver;"
@@ -1386,8 +1387,351 @@ sudo virsh snapshot-create-as rocky9-a clean-08-pitr
 ```
 
 
+## Turn off archiving of WAL files
+## on Primary (in virtual machine 1)
 ```bash
+# Turn archiving off and remove the command
+sudo -u postgres psql -c "ALTER SYSTEM SET archive_mode = 'off';"
+sudo -u postgres psql -c "ALTER SYSTEM RESET archive_command;"
+sudo systemctl restart postgresql-18
+sudo -u postgres psql -c "SHOW archive_mode;"
+```
 
+
+## on (Arch linux at host machine)
+```bash
+# Stop the SSH server and remove its lab settings
+sudo systemctl stop sshd
+sudo rm /etc/ssh/sshd_config.d/99-pgarchive.conf
+sudo ss -tlnp | grep ':22'
+```
+
+
+# 09 - Replica
+
+## VM Parameters (virt-manager)
+* VM Name: `rocky9-b` (primary is `rocky9-a`)
+* Hostname: `pg-replica`
+* OS: Rocky Linux 9.9 (minimal install, same ISO)
+* Compute: 2 vCPU, 4 GB RAM (3 GB works if host memory is tight)
+* System Disk: 10 GB, thin-provisioned `qcow2`
+* Network: `default` (NAT)
+* Static IP: `192.168.122.29` (primary is `.28`)
+* User: `peter` (administrator / wheel), `root` disabled
+
+### Installation & Storage Layout
+* OS Partitioning: Automatic LVM on `vda` (10 GB)
+* Data Disks (attach post-install): Match `pg-primary` paths and layout exactly for seamless replication setup:
+  * `vdb` (10 GB) → `/var/lib/pgsql` (VG: `vg_pgdata`, LV: 8 GB)
+  * `vdc` (5 GB) → `/pgwal` (VG: `vg_pgwal`, LV: 4 GB)
+
+## After completed installation
+
+### See Ip and change hostname on Replica (in virtual machine 2)
+```bash
+ip -br a
+sudo hostnamectl set-hostname pg-replica
+```
+
+### SSH on (Arch linux at host machine)
+```bash
+    # if there was not generated ssh key for another connection
+    # ssh-keygen -t ed25519
+
+ssh-copy-id peter@192.168.122.x # use ip of the Rocky linux
+# ssh-copy-id peter@192.168.122.194
+```
+### set static IP for the virtual machine 2 on (Arch linux at host machine)
+```bash
+sudo virsh list --all
+sudo virsh domiflist rocky9-b
+
+# MAC address from previous command
+sudo virsh net-update default add ip-dhcp-host \
+  "<host mac='52:54:00:d0:2b:13' name='pg-replica' ip='192.168.122.29'/>" --live --config
+
+cat << 'EOF' >> ~/.ssh/config
+Host pg-replica
+    HostName 192.168.122.29
+    User peter
+    WarnWeakCrypto no-pq-kex
+EOF
+
+chmod 600 ~/.ssh/config
+
+sudo virsh start "rocky9-b"
+
+ssh pg-replica
+```
+
+
+## Update and main checkings on Replica (in virtual machine 2)
+```bash
+sudo dnf update -y
+sudo reboot
+timedatectl # Europe/Sofia, "System clock synchronized: yes"
+systemctl status chronyd # в Rocky е включен по подразбиране
+getenforce # Enforcing
+sudo systemctl status firewalld
+sudo firewall-cmd --list-all
+```
+
+
+## Hard drives in the virtual machine
+1 In current virtual machine > View > Details > right click on left list of devices > Add new hardware
+2 Add Hardware > Storage.
+    Create a disk image for the virtual machine: 
+        10 GiB, 
+        Device type Disk device,
+        Bus type VirtIO,
+        format qcow2 is by default.
+3 Make one more disk 5 GB.
+4 Start the virtual machine and run lsblk
+
+### Drive 10GB for Postgre data
+```bash
+# Create volumes
+lsblk # to see drive names/letters
+sudo pvcreate /dev/vdb
+sudo vgcreate vg_pgdata /dev/vdb
+sudo lvcreate -L 8G -n lv_pgdata vg_pgdata
+sudo mkfs.xfs /dev/vg_pgdata/lv_pgdata
+
+# Mounting
+sudo mkdir -p /var/lib/pgsql
+echo '/dev/mapper/vg_pgdata-lv_pgdata  /var/lib/pgsql  xfs  defaults  0 0' | sudo tee -a /etc/fstab
+sudo systemctl daemon-reload
+sudo mount -a
+
+# Important check if there is an error don't restart!
+df -h /var/lib/pgsql
+sudo vgs
+sudo lvs
+lsblk
+```
+
+### Drive 5GB for Postgre WAL files
+```bash
+# Create volumes
+sudo pvcreate /dev/vdc
+sudo vgcreate vg_pgwal /dev/vdc
+sudo lvcreate -L 4G -n lv_pgwal vg_pgwal
+sudo mkfs.xfs /dev/vg_pgwal/lv_pgwal
+
+# Mounting
+sudo mkdir -p /pgwal
+echo '/dev/mapper/vg_pgwal-lv_pgwal  /pgwal  xfs  defaults  0 0' | sudo tee -a /etc/fstab
+sudo systemctl daemon-reload
+sudo mount -a
+
+# Important check if there is an error don't restart!
+df -h /pgwal
+lsblk
+```
+
+### Last check before restart
+```bash
+sudo findmnt --verify
+# if result is - Success, no errors or warnings detected
+sudo reboot
+# else fix it first
+
+
+# After restart check if mounting works properly automatically
+df -h /var/lib/pgsql /pgwal
+
+# Expected result
+Filesystem                       Size  Used Avail Use% Mounted on
+/dev/mapper/vg_pgdata-lv_pgdata  8.0G   89M  7.9G   2% /var/lib/pgsql
+/dev/mapper/vg_pgwal-lv_pgwal    4.0G   61M  3.9G   2% /pgwal
+```
+
+## Snapshot on (Arch linux at host machine)
+```bash
+# Turn off the virtual machine and then run these commands
+sudo virsh snapshot-create-as rocky9-b clean-09-lab-replica \
+  --description "Rocky 9.9, data and WAL disks mounted, static IP, SSH"
+
+sudo virsh snapshot-list rocky9-b # check if exist
+```
+
+
+## Install Postgre on Replica (in virtual machine 2)
+```bash
+# Configuration package from official repository for PostgreSQL
+sudo dnf install -y https://download.postgresql.org/pub/repos/yum/reporpms/EL-9-x86_64/pgdg-redhat-repo-latest.noarch.rpm
+
+sudo dnf -qy module disable postgresql # disable Rocky version of Postgre
+
+# Turn off other version so it can't change to them
+sudo dnf config-manager --disable pgdg14 pgdg15 pgdg16 pgdg17 pgdg19
+
+dnf repolist # show catalog with packages
+
+# Install PostgreSQL
+sudo dnf install -y postgresql18-server
+
+# Add PostgreSQL binaries to PATH for current user AND postgres user
+# Add PostgreSQL binaries to PATH for current user AND postgres user
+echo 'export PATH=$PATH:/usr/pgsql-18/bin' >> ~/.bashrc
+echo 'export PATH=$PATH:/usr/pgsql-18/bin' | sudo tee -a /var/lib/pgsql/.bashrc > /dev/null
+source ~/.bashrc
+
+
+# Check
+rpm -q postgresql18-server # the installation
+id postgres # the user
+ls /usr/pgsql-18/bin # postgre programs
+systemctl status postgresql-18 # status of postgre
+```
+### Preparation
+```bash
+# set ownership and rights to postgres user
+sudo chown postgres:postgres /var/lib/pgsql /pgwal
+sudo chmod 700 /var/lib/pgsql /pgwal
+
+# semanage for SELinux rights
+sudo dnf install -y policycoreutils-python-utils
+
+# SELinux to use /pgwal like /var/lib/pgsql (PostgreSQL data)
+sudo semanage fcontext -a -e /var/lib/pgsql /pgwal
+
+# Set labels to both two disks
+sudo restorecon -Rv /var/lib/pgsql /pgwal
+
+ls -ldZ /var/lib/pgsql /pgwal # Check
+```
+
+## Replica scheme
+```bash
+pg-primary 192.168.122.28                pg-replica 192.168.122.29
+ ├─ данни /var/lib/pgsql                   ├─ данни /var/lib/pgsql   (копие)
+ ├─ WAL   /pgwal                           ├─ WAL   /pgwal
+ └─ walsender ── поток от WAL ───────────► walreceiver
+    слот "replica1": пази WAL, докато репликата го получи
+```
+
+### Preparation on main server on Primary (in virtual machine 1)
+```bash
+# Check that archiving from step 08 is off (expected: off; if it says "on", turn it off first)
+sudo -u postgres psql -c "SHOW archive_mode;"
+
+# Create a dedicated role that can log in and stream WAL, nothing else
+sudo -u postgres psql -c "CREATE ROLE replicator WITH LOGIN REPLICATION;"
+
+# Set its password at an interactive prompt
+sudo -u postgres psql -c "\password replicator"
+
+# Allow replication connections for this role from the replica only
+echo "host    replication    replicator    192.168.122.29/32    scram-sha-256" | sudo -u postgres tee -a /var/lib/pgsql/18/data/pg_hba.conf
+
+# Reload the configuration
+sudo systemctl reload postgresql-18
+
+# Check the rules for the lab subnet (the error column must be empty)
+sudo -u postgres psql -c "SELECT line_number, database, user_name, address, error FROM pg_hba_file_rules WHERE address LIKE '192.168%';"
+```
+
+### Test is it reachable on Replica (in virtual machine 2)
+```bash
+# Is the primary reachable on port 5432? (expected: accepting connections)
+pg_isready -h 192.168.122.28
+```
+
+## Copy the whole cluster from the primary to replica
+### on Replica (in virtual machine 2)
+```bash
+# Both folders must be empty: pg_basebackup refuses to copy into a non-empty data folder
+sudo ls -la /var/lib/pgsql/18/data /pgwal
+
+# Copy the whole cluster from the primary as the postgres user:
+# -X stream = stream WAL during the copy, 
+# -C -S = create the replication slot "replica1" on the primary,
+# -R = write standby.signal and the connepostgres sed -ition settings, 
+# -P = show progress
+sudo -u postgres /usr/pgsql-18/bin/pg_basebackup \
+  -h 192.168.122.28 -U replicator \
+  -D /var/lib/pgsql/18/data \
+  --waldir=/pgwal/18 \
+  -X stream -C -S replica1 -R -P
+
+
+    # standby.signal is an empty marker file: it tells PostgreSQL to start as a replica
+    sudo ls -l /var/lib/pgsql/18/data/standby.signal
+
+    # Connection settings written by -R (the last lines of the file)
+    # Slot name
+    sudo tail -5 /var/lib/pgsql/18/data/postgresql.auto.conf
+
+    # WAL is on the separate disk again, through the link
+    sudo ls -l /var/lib/pgsql/18/data/pg_wal
+```
+### Settings repair on Replica (in virtual machine 2)
+```bash
+# Change the address only in the listen_addresses line (primary_conninfo must keep host=...28)
+sudo -u postgres sed -i "/^listen_addresses/s/192.168.122.28/192.168.122.29/" /var/lib/pgsql/18/data/postgresql.auto.conf
+
+# Check: listen_addresses shows .29, the connection to the primary still shows host=192.168.122.28
+sudo grep -E "^listen_addresses" /var/lib/pgsql/18/data/postgresql.auto.conf
+sudo grep -o "host=[0-9.]*" /var/lib/pgsql/18/data/postgresql.auto.conf
+```
+
+
+### Start the replica
+```bash
+# Start the replica and enable it at boot
+sudo systemctl enable --now postgresql-18
+
+# Status: look for the process "walreceiver streaming" at the bottom
+systemctl status postgresql-18
+
+# Is it a replica? (expected: t)
+sudo -u postgres psql -c "SELECT pg_is_in_recovery();"
+```
+
+### Checks on Primary (in virtual machine 1)
+```bash
+# The replica must appear here: state "streaming" and no big gap between sent_lsn and replay_lsn
+sudo -u postgres psql -c "SELECT client_addr, state, sent_lsn, replay_lsn, sync_state FROM pg_stat_replication;"
+
+# The slot must be active
+sudo -u postgres psql -c "SELECT slot_name, slot_type, active FROM pg_replication_slots;"
+```
+
+
+
+## Replication on live on Primary (in virtual machine 1)
+```bash
+# Add a new product on the primary
+sudo -u postgres psql -d shop -c "INSERT INTO products (name, price) VALUES ('Bread', 1.50);"
+```
+
+
+## Test on replica on Replica (in virtual machine 2)
+```bash
+# The new row must already be here
+sudo -u postgres psql -d shop -c "SELECT * FROM products ORDER BY id;"
+
+# A write on the replica must fail: it is read-only
+sudo -u postgres psql -d shop -c "INSERT INTO products (name, price) VALUES ('Test', 1.00);"
+
+# How far behind is the replica? WAL received vs applied, and the time of the last applied transaction
+sudo -u postgres psql -c "SELECT pg_last_wal_receive_lsn(), pg_last_wal_replay_lsn(), pg_last_xact_replay_timestamp();"
+```
+
+## Snapshots on (Arch linux at host machine)
+```bash
+# On Arch: stop the replica first, then the primary
+sudo virsh shutdown rocky9-b
+sudo virsh shutdown rocky9-a
+
+# Take the snapshots of both
+sudo virsh snapshot-create-as rocky9-a clean-09-replication
+sudo virsh snapshot-create-as rocky9-b clean-09-replication
+
+# Start the primary first, then the replica
+sudo virsh start rocky9-a
+sudo virsh start rocky9-b
 ```
 ```bash
 
@@ -1425,6 +1769,32 @@ sudo virsh snapshot-create-as rocky9-a clean-08-pitr
 ```bash
 
 ```
+```bash
 
+```
+```bash
+
+```
+```bash
+
+```
+```bash
+
+```
+```bash
+
+```
+```bash
+
+```
+```bash
+
+```
+```bash
+
+```
+```bash
+
+```
 
 

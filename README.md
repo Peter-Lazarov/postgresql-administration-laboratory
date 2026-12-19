@@ -76,7 +76,7 @@ Arch Linux host (KVM/libvirt)
   - Isolated PITR on the host (custom port, `listen_addresses = ''`, `archive_mode = off`, `postgresql.auto.conf` cleared) using `recovery.signal`, `restore_command`, `recovery_target_time`, and `recovery_target_action = 'pause'`
   - Surgical recovery: extracted the restored table from the paused test instance (`pg_dump --data-only`) and imported it back into the live VM database
 
-- [ ] [09 - Streaming replication]
+- [ ] [09 - Replica]
   - Second VM as a standby, replication slots
   - Promotion, failover test, `pg_rewind`
 - [ ] [10 - Maintenance and monitoring]
