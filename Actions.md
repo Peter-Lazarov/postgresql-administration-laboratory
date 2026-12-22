@@ -32,7 +32,7 @@ Key points is
 - don't create root user
 - User Creation and set for it "Make this user administrator"
 
-## First check on Primary (in virtual machine 1)
+## First check on pg-primary (in virtual machine 1)
 ```bash
 cat /etc/os-release # Rocky 9.9
 ip -br a
@@ -98,7 +98,7 @@ sudo iptables -I FORWARD -o virbr0 -j ACCEPT
 ```
 
 
-## Update and main checkings on Primary (in virtual machine 1)
+## Update and main checkings on pg-primary (in virtual machine 1)
 ```bash
 sudo dnf update -y
 sudo reboot
@@ -464,7 +464,7 @@ cockpit dhcpv6-client postgresql ssh
 
 
 ## Test connection from the host 
-### on Primary (in virtual machine 1)
+### on pg-primary (in virtual machine 1)
 ```bash
 # Create an admin role for the laboratory
 sudo -u postgres psql -c "CREATE ROLE manager WITH LOGIN SUPERUSER;"
@@ -1056,7 +1056,7 @@ psql -h 192.168.122.28 -U manager -d shop -c "SELECT * FROM sales.orders;"
 psql -h 192.168.122.28 -U manager -d shop -c "\dp sales.orders"
 ```
 
-## Preparation before physical backup on Primary (in virtual machine 1)
+## Preparation before physical backup on pg-primary (in virtual machine 1)
 ```bash
 # Create a dedicated backup role (can log in and take physical backups, nothing else)
 sudo -u postgres psql -c "CREATE ROLE backup_user WITH LOGIN REPLICATION;"
@@ -1100,7 +1100,7 @@ sudo virsh snapshot-create-as rocky9-a clean-07-backups
 
 
 pg-primarty                                   /srv/pg-archive/wal
-on Primary (in virtual machine 1)           on (Arch linux at host machine)
+on pg-primary (in virtual machine 1)           on (Arch linux at host machine)
 *---------------------------------------------*
 
 ```
@@ -1138,7 +1138,7 @@ sudo ss -tlnp | grep ':22' # Check that it listens only on 192.168.122.1
 
 ```
 
-## generate SSH key for Postgre on Primary (in virtual machine 1)
+## generate SSH key for Postgre on pg-primary (in virtual machine 1)
 ```bash
 # SSH folder for the postgres user (its home is /var/lib/pgsql, on the data disk)
 sudo -u postgres mkdir -p -m 700 /var/lib/pgsql/.ssh
@@ -1158,7 +1158,7 @@ echo 'restrict,from="192.168.122.28" PASTE_KEY_HERE' | sudo -u pgarchive tee /ho
 sudo -u pgarchive chmod 600 /home/pgarchive/.ssh/authorized_keys
 ```
 
-## Test the SSH connection on Primary (in virtual machine 1)
+## Test the SSH connection on pg-primary (in virtual machine 1)
 ```bash
 # First connection: remembers the fingerprint of the Arch host (accept-new), then prints a message
 sudo -u postgres ssh -o StrictHostKeyChecking=accept-new pgarchive@192.168.122.1 'echo connection ok; hostname'
@@ -1176,7 +1176,7 @@ sudo ls -la /srv/pg-archive/wal
 sudo -u pgarchive rm /srv/pg-archive/wal/test-file
 ```
 
-## Activate the WAL archiving in Postgre on Primary (in virtual machine 1)
+## Activate the WAL archiving in Postgre on pg-primary (in virtual machine 1)
 ```bash
 # Open psql as the postgres user
 sudo -u postgres psql
@@ -1195,7 +1195,7 @@ ALTER SYSTEM SET archive_command = 'ssh -o BatchMode=yes pgarchive@192.168.122.1
 \q
 ```
 
-## Database restart and forced test for archiving on Primary (in virtual machine 1)
+## Database restart and forced test for archiving on pg-primary (in virtual machine 1)
 ```bash
 # Restart the service so archive_mode takes effect
 sudo systemctl restart postgresql-18
@@ -1268,7 +1268,7 @@ ls -lh /srv/pg-archive/wal
 
 
 
-## Second check on archive status on Primary (in virtual machine 1)
+## Second check on archive status on pg-primary (in virtual machine 1)
 ```bash
 # failed_count must still be 0
 sudo -u postgres psql -c "SELECT archived_count, last_archived_wal, failed_count FROM pg_stat_archiver;"
@@ -1388,7 +1388,7 @@ sudo virsh snapshot-create-as rocky9-a clean-08-pitr
 
 
 ## Turn off archiving of WAL files
-## on Primary (in virtual machine 1)
+## on pg-primary (in virtual machine 1)
 ```bash
 # Turn archiving off and remove the command
 sudo -u postgres psql -c "ALTER SYSTEM SET archive_mode = 'off';"
@@ -1427,7 +1427,7 @@ sudo ss -tlnp | grep ':22'
 
 ## After completed installation
 
-### See Ip and change hostname on Replica (in virtual machine 2)
+### See Ip and change hostname on pg-replica (in virtual machine 2)
 ```bash
 ip -br a
 sudo hostnamectl set-hostname pg-replica
@@ -1465,7 +1465,7 @@ ssh pg-replica
 ```
 
 
-## Update and main checkings on Replica (in virtual machine 2)
+## Update and main checkings on pg-replica (in virtual machine 2)
 ```bash
 sudo dnf update -y
 sudo reboot
@@ -1556,7 +1556,7 @@ sudo virsh snapshot-list rocky9-b # check if exist
 ```
 
 
-## Install Postgre on Replica (in virtual machine 2)
+## Install Postgre on pg-replica (in virtual machine 2)
 ```bash
 # Configuration package from official repository for PostgreSQL
 sudo dnf install -y https://download.postgresql.org/pub/repos/yum/reporpms/EL-9-x86_64/pgdg-redhat-repo-latest.noarch.rpm
@@ -1611,7 +1611,7 @@ pg-primary 192.168.122.28                pg-replica 192.168.122.29
     слот "replica1": пази WAL, докато репликата го получи
 ```
 
-### Preparation on main server on Primary (in virtual machine 1)
+### Preparation on main server on pg-primary (in virtual machine 1)
 ```bash
 # Check that archiving from step 08 is off (expected: off; if it says "on", turn it off first)
 sudo -u postgres psql -c "SHOW archive_mode;"
@@ -1632,14 +1632,14 @@ sudo systemctl reload postgresql-18
 sudo -u postgres psql -c "SELECT line_number, database, user_name, address, error FROM pg_hba_file_rules WHERE address LIKE '192.168%';"
 ```
 
-### Test is it reachable on Replica (in virtual machine 2)
+### Test is it reachable on pg-replica (in virtual machine 2)
 ```bash
 # Is the primary reachable on port 5432? (expected: accepting connections)
 pg_isready -h 192.168.122.28
 ```
 
 ## Copy the whole cluster from the primary to replica
-### on Replica (in virtual machine 2)
+### on pg-replica (in virtual machine 2)
 ```bash
 # Both folders must be empty: pg_basebackup refuses to copy into a non-empty data folder
 sudo ls -la /var/lib/pgsql/18/data /pgwal
@@ -1666,7 +1666,7 @@ sudo -u postgres /usr/pgsql-18/bin/pg_basebackup \
     # WAL is on the separate disk again, through the link
     sudo ls -l /var/lib/pgsql/18/data/pg_wal
 ```
-### Settings repair on Replica (in virtual machine 2)
+### Settings repair on pg-replica (in virtual machine 2)
 ```bash
 # Change the address only in the listen_addresses line (primary_conninfo must keep host=...28)
 sudo -u postgres sed -i "/^listen_addresses/s/192.168.122.28/192.168.122.29/" /var/lib/pgsql/18/data/postgresql.auto.conf
@@ -1689,7 +1689,7 @@ systemctl status postgresql-18
 sudo -u postgres psql -c "SELECT pg_is_in_recovery();"
 ```
 
-### Checks on Primary (in virtual machine 1)
+### Checks on pg-primary (in virtual machine 1)
 ```bash
 # The replica must appear here: state "streaming" and no big gap between sent_lsn and replay_lsn
 sudo -u postgres psql -c "SELECT client_addr, state, sent_lsn, replay_lsn, sync_state FROM pg_stat_replication;"
@@ -1700,14 +1700,14 @@ sudo -u postgres psql -c "SELECT slot_name, slot_type, active FROM pg_replicatio
 
 
 
-## Replication on live on Primary (in virtual machine 1)
+## Replication on live on pg-primary (in virtual machine 1)
 ```bash
 # Add a new product on the primary
 sudo -u postgres psql -d shop -c "INSERT INTO products (name, price) VALUES ('Bread', 1.50);"
 ```
 
 
-## Test on replica on Replica (in virtual machine 2)
+## Test on replica on pg-replica (in virtual machine 2)
 ```bash
 # The new row must already be here
 sudo -u postgres psql -d shop -c "SELECT * FROM products ORDER BY id;"
@@ -1728,35 +1728,141 @@ sudo virsh shutdown rocky9-a
 # Take the snapshots of both
 sudo virsh snapshot-create-as rocky9-a clean-09-replication
 sudo virsh snapshot-create-as rocky9-b clean-09-replication
-
-# Start the primary first, then the replica
-sudo virsh start rocky9-a
-sudo virsh start rocky9-b
 ```
+
+
+
+## 09 Part 2 pg-primary stops, incidents simulation and promote the replica
+
+### Check on pg-primary (in virtual machine 1)
 ```bash
-
+# Expected: the replica 192.168.122.29 in state "streaming"
+sudo -u postgres psql -c "SELECT client_addr, state, replay_lsn FROM pg_stat_replication;"
 ```
+
+### Stop on pg-primary (in virtual machine 1)
 ```bash
-
+# Stop PostgreSQL on the primary (simulates a failure; a hard crash with kill -9 comes in step 12)
+sudo systemctl stop postgresql-18
 ```
+
+### Checks on pg-replica (in virtual machine 2)
 ```bash
+# Last lines of the log: the connection to the primary is lost, the replica keeps trying to reconnect
+sudo tail -5 /var/lib/pgsql/18/data/log/$(sudo ls -t /var/lib/pgsql/18/data/log | head -1)
 
+# Still a replica (expected: t)
+sudo -u postgres psql -c "SELECT pg_is_in_recovery();"
 ```
+
+
+### Promote on pg-replica (in virtual machine 2)
 ```bash
+# Promote the replica to a primary
+sudo -u postgres psql -c "SELECT pg_promote();"
 
+# Not a replica anymore (expected: f)
+sudo -u postgres psql -c "SELECT pg_is_in_recovery();"
+
+# It accepts writes now
+sudo -u postgres psql -d shop -c "INSERT INTO products (name, price) VALUES ('After failover', 9.99);"
+sudo -u postgres psql -d shop -c "SELECT * FROM products ORDER BY id;"
+
+# The WAL file name starts with 00000002: the new primary works on timeline 2
+sudo -u postgres psql -c "SELECT pg_walfile_name(pg_current_wal_lsn());"
+
+# The marker file for a replica is gone
+sudo ls /var/lib/pgsql/18/data/standby.signal
 ```
+
+
+
+### pg-primary become new Replica on pg-replica (in virtual machine 2)
 ```bash
+# Checkpoint after promotion: pg_rewind needs it when the source is a promoted replica
+sudo -u postgres psql -c "CHECKPOINT;"
 
+# Open the PostgreSQL port: the old primary will connect here (this VM only had outgoing connections until now)
+sudo firewall-cmd --permanent --add-service=postgresql
+sudo firewall-cmd --reload
+
+# Allow the old primary (192.168.122.28) to stream WAL from this server
+echo "host    replication    replicator    192.168.122.28/32    scram-sha-256" | sudo -u postgres tee -a /var/lib/pgsql/18/data/pg_hba.conf
+sudo systemctl reload postgresql-18
+
+# Create a replication slot for the old primary
+sudo -u postgres psql -c "SELECT pg_create_physical_replication_slot('pg_primary');"
 ```
+
+### Move the last data that is not synchronized on pg-primary (in virtual machine 1)
 ```bash
+# The old primary must still be stopped (expected: inactive)
+systemctl is-active postgresql-18
 
+# Type the manager password without echo; it stays out of history and out of the chat
+read -s -p "manager password: " PGPASSWORD; echo
+
+# Rewind the old primary to the state of the new one (connection as manager: pg_rewind needs superuser rights)
+sudo -u postgres env PGPASSWORD="$PGPASSWORD" /usr/pgsql-18/bin/pg_rewind \
+  --target-pgdata=/var/lib/pgsql/18/data \
+  --source-server="host=192.168.122.29 port=5432 user=manager dbname=postgres" \
+  --progress
+
+unset PGPASSWORD
 ```
+
+
+
+### pg-primary starts as replica on pg-primary (in virtual machine 1)
 ```bash
+# Marker file: tells PostgreSQL to start as a replica
+sudo -u postgres touch /var/lib/pgsql/18/data/standby.signal
 
+# Type the replicator password without echo (it stays out of history and out of the chat)
+read -s -p "replicator password: " RPW; echo
+
+# Connection to the NEW primary (192.168.122.29) and the slot created for this server
+printf "primary_conninfo = 'user=replicator password=%s host=192.168.122.29 port=5432'\nprimary_slot_name = 'pg_primary'\n" "$RPW" | sudo -u postgres tee -a /var/lib/pgsql/18/data/postgresql.auto.conf > /dev/null
+unset RPW
+
+# Check that the settings are written (shows only the slot and the host, not the password)
+sudo grep -E "^primary_slot_name" /var/lib/pgsql/18/data/postgresql.auto.conf
+sudo grep -o "host=[0-9.]*" /var/lib/pgsql/18/data/postgresql.auto.conf
+
+# Start it
+sudo systemctl start postgresql-18
+
+# Status: look for the process "walreceiver"
+systemctl status postgresql-18
+
+# A replica now (expected: t)
+sudo -u postgres psql -c "SELECT pg_is_in_recovery();"
+
+# The row from the new primary must be here too
+sudo -u postgres psql -d shop -c "SELECT * FROM products ORDER BY id;"
+
+# Leftover: the slot "replica1" was made for the old replica and nobody uses it now (drop it, otherwise it holds WAL)
+sudo -u postgres psql -c "SELECT pg_drop_replication_slot('replica1');"
 ```
+
+### Check the streaming on Replica (in virtual machine 2)
 ```bash
-
+# The old primary 192.168.122.28 must appear here in state "streaming"
+sudo -u postgres psql -c "SELECT client_addr, state, sent_lsn, replay_lsn FROM pg_stat_replication;"
 ```
+
+## Snapshots on (Arch linux at host machine)
+```bash
+# Stop the replica first (now rocky9-a), then the primary (now rocky9-b)
+sudo virsh shutdown rocky9-a
+sudo virsh shutdown rocky9-b
+
+# Snapshots of both
+sudo virsh snapshot-create-as rocky9-a clean-09-failover
+sudo virsh snapshot-create-as rocky9-b clean-09-failover
+```
+
+
 ```bash
 
 ```

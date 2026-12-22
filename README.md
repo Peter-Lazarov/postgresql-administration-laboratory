@@ -76,9 +76,14 @@ Arch Linux host (KVM/libvirt)
   - Isolated PITR on the host (custom port, `listen_addresses = ''`, `archive_mode = off`, `postgresql.auto.conf` cleared) using `recovery.signal`, `restore_command`, `recovery_target_time`, and `recovery_target_action = 'pause'`
   - Surgical recovery: extracted the restored table from the paused test instance (`pg_dump --data-only`) and imported it back into the live VM database
 
-- [ ] [09 - Replica]
-  - Second VM as a standby, replication slots
-  - Promotion, failover test, `pg_rewind`
+- [x] [09 - Streaming replication]
+  - Second VM (pg-replica) with the same disk layout as the primary
+  - Dedicated role `replicator` (REPLICATION) and a `pg_hba.conf` rule for the replica address only
+  - `pg_basebackup -R -C -S replica1`: copies the cluster, creates the replication slot, writes `standby.signal`
+  - Verified: `pg_stat_replication` (streaming), a row inserted on the primary appears on the replica, writes on the replica are refused
+  - Failover: primary stopped, replica promoted with `pg_promote()` (timeline 2), it accepts writes
+  - Old primary returned as a replica of the new one (`pg_rewind` reported no rewind needed after a clean stop, `standby.signal`, new slot); roles swapped, hostnames did not
+  
 - [ ] [10 - Maintenance and monitoring]
   - VACUUM, autovacuum, ANALYZE, REINDEX
   - `pg_stat_activity`, `pg_stat_replication`, `pg_stat_statements`, logs
