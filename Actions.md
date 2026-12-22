@@ -32,7 +32,7 @@ Key points is
 - don't create root user
 - User Creation and set for it "Make this user administrator"
 
-## First check on pg-primary (in virtual machine 1)
+## First check on pg-primary (virtual machine rocky9-a)
 ```bash
 cat /etc/os-release # Rocky 9.9
 ip -br a
@@ -98,7 +98,7 @@ sudo iptables -I FORWARD -o virbr0 -j ACCEPT
 ```
 
 
-## Update and main checkings on pg-primary (in virtual machine 1)
+## Update and main checkings on pg-primary (virtual machine rocky9-a)
 ```bash
 sudo dnf update -y
 sudo reboot
@@ -464,7 +464,7 @@ cockpit dhcpv6-client postgresql ssh
 
 
 ## Test connection from the host 
-### on pg-primary (in virtual machine 1)
+### on pg-primary (virtual machine rocky9-a)
 ```bash
 # Create an admin role for the laboratory
 sudo -u postgres psql -c "CREATE ROLE manager WITH LOGIN SUPERUSER;"
@@ -1056,7 +1056,7 @@ psql -h 192.168.122.28 -U manager -d shop -c "SELECT * FROM sales.orders;"
 psql -h 192.168.122.28 -U manager -d shop -c "\dp sales.orders"
 ```
 
-## Preparation before physical backup on pg-primary (in virtual machine 1)
+## Preparation before physical backup on pg-primary (virtual machine rocky9-a)
 ```bash
 # Create a dedicated backup role (can log in and take physical backups, nothing else)
 sudo -u postgres psql -c "CREATE ROLE backup_user WITH LOGIN REPLICATION;"
@@ -1100,7 +1100,7 @@ sudo virsh snapshot-create-as rocky9-a clean-07-backups
 
 
 pg-primarty                                   /srv/pg-archive/wal
-on pg-primary (in virtual machine 1)           on (Arch linux at host machine)
+on pg-primary (virtual machine rocky9-a)           on (Arch linux at host machine)
 *---------------------------------------------*
 
 ```
@@ -1138,7 +1138,7 @@ sudo ss -tlnp | grep ':22' # Check that it listens only on 192.168.122.1
 
 ```
 
-## generate SSH key for Postgre on pg-primary (in virtual machine 1)
+## generate SSH key for Postgre on pg-primary (virtual machine rocky9-a)
 ```bash
 # SSH folder for the postgres user (its home is /var/lib/pgsql, on the data disk)
 sudo -u postgres mkdir -p -m 700 /var/lib/pgsql/.ssh
@@ -1158,7 +1158,7 @@ echo 'restrict,from="192.168.122.28" PASTE_KEY_HERE' | sudo -u pgarchive tee /ho
 sudo -u pgarchive chmod 600 /home/pgarchive/.ssh/authorized_keys
 ```
 
-## Test the SSH connection on pg-primary (in virtual machine 1)
+## Test the SSH connection on pg-primary (virtual machine rocky9-a)
 ```bash
 # First connection: remembers the fingerprint of the Arch host (accept-new), then prints a message
 sudo -u postgres ssh -o StrictHostKeyChecking=accept-new pgarchive@192.168.122.1 'echo connection ok; hostname'
@@ -1176,7 +1176,7 @@ sudo ls -la /srv/pg-archive/wal
 sudo -u pgarchive rm /srv/pg-archive/wal/test-file
 ```
 
-## Activate the WAL archiving in Postgre on pg-primary (in virtual machine 1)
+## Activate the WAL archiving in Postgre on pg-primary (virtual machine rocky9-a)
 ```bash
 # Open psql as the postgres user
 sudo -u postgres psql
@@ -1195,7 +1195,7 @@ ALTER SYSTEM SET archive_command = 'ssh -o BatchMode=yes pgarchive@192.168.122.1
 \q
 ```
 
-## Database restart and forced test for archiving on pg-primary (in virtual machine 1)
+## Database restart and forced test for archiving on pg-primary (virtual machine rocky9-a)
 ```bash
 # Restart the service so archive_mode takes effect
 sudo systemctl restart postgresql-18
@@ -1268,7 +1268,7 @@ ls -lh /srv/pg-archive/wal
 
 
 
-## Second check on archive status on pg-primary (in virtual machine 1)
+## Second check on archive status on pg-primary (virtual machine rocky9-a)
 ```bash
 # failed_count must still be 0
 sudo -u postgres psql -c "SELECT archived_count, last_archived_wal, failed_count FROM pg_stat_archiver;"
@@ -1388,7 +1388,7 @@ sudo virsh snapshot-create-as rocky9-a clean-08-pitr
 
 
 ## Turn off archiving of WAL files
-## on pg-primary (in virtual machine 1)
+## on pg-primary (virtual machine rocky9-a)
 ```bash
 # Turn archiving off and remove the command
 sudo -u postgres psql -c "ALTER SYSTEM SET archive_mode = 'off';"
@@ -1427,7 +1427,7 @@ sudo ss -tlnp | grep ':22'
 
 ## After completed installation
 
-### See Ip and change hostname on pg-replica (in virtual machine 2)
+### See Ip and change hostname on pg-replica (virtual machine rocky9-b)
 ```bash
 ip -br a
 sudo hostnamectl set-hostname pg-replica
@@ -1465,7 +1465,7 @@ ssh pg-replica
 ```
 
 
-## Update and main checkings on pg-replica (in virtual machine 2)
+## Update and main checkings on pg-replica (virtual machine rocky9-b)
 ```bash
 sudo dnf update -y
 sudo reboot
@@ -1556,7 +1556,7 @@ sudo virsh snapshot-list rocky9-b # check if exist
 ```
 
 
-## Install Postgre on pg-replica (in virtual machine 2)
+## Install Postgre on pg-replica (virtual machine rocky9-b)
 ```bash
 # Configuration package from official repository for PostgreSQL
 sudo dnf install -y https://download.postgresql.org/pub/repos/yum/reporpms/EL-9-x86_64/pgdg-redhat-repo-latest.noarch.rpm
@@ -1611,7 +1611,7 @@ pg-primary 192.168.122.28                pg-replica 192.168.122.29
     слот "replica1": пази WAL, докато репликата го получи
 ```
 
-### Preparation on main server on pg-primary (in virtual machine 1)
+### Preparation on main server on pg-primary (virtual machine rocky9-a)
 ```bash
 # Check that archiving from step 08 is off (expected: off; if it says "on", turn it off first)
 sudo -u postgres psql -c "SHOW archive_mode;"
@@ -1632,14 +1632,14 @@ sudo systemctl reload postgresql-18
 sudo -u postgres psql -c "SELECT line_number, database, user_name, address, error FROM pg_hba_file_rules WHERE address LIKE '192.168%';"
 ```
 
-### Test is it reachable on pg-replica (in virtual machine 2)
+### Test is it reachable on pg-replica (virtual machine rocky9-b)
 ```bash
 # Is the primary reachable on port 5432? (expected: accepting connections)
 pg_isready -h 192.168.122.28
 ```
 
 ## Copy the whole cluster from the primary to replica
-### on pg-replica (in virtual machine 2)
+### on pg-replica (virtual machine rocky9-b)
 ```bash
 # Both folders must be empty: pg_basebackup refuses to copy into a non-empty data folder
 sudo ls -la /var/lib/pgsql/18/data /pgwal
@@ -1666,7 +1666,7 @@ sudo -u postgres /usr/pgsql-18/bin/pg_basebackup \
     # WAL is on the separate disk again, through the link
     sudo ls -l /var/lib/pgsql/18/data/pg_wal
 ```
-### Settings repair on pg-replica (in virtual machine 2)
+### Settings repair on pg-replica (virtual machine rocky9-b)
 ```bash
 # Change the address only in the listen_addresses line (primary_conninfo must keep host=...28)
 sudo -u postgres sed -i "/^listen_addresses/s/192.168.122.28/192.168.122.29/" /var/lib/pgsql/18/data/postgresql.auto.conf
@@ -1689,7 +1689,7 @@ systemctl status postgresql-18
 sudo -u postgres psql -c "SELECT pg_is_in_recovery();"
 ```
 
-### Checks on pg-primary (in virtual machine 1)
+### Checks on pg-primary (virtual machine rocky9-a)
 ```bash
 # The replica must appear here: state "streaming" and no big gap between sent_lsn and replay_lsn
 sudo -u postgres psql -c "SELECT client_addr, state, sent_lsn, replay_lsn, sync_state FROM pg_stat_replication;"
@@ -1700,14 +1700,14 @@ sudo -u postgres psql -c "SELECT slot_name, slot_type, active FROM pg_replicatio
 
 
 
-## Replication on live on pg-primary (in virtual machine 1)
+## Replication on live on pg-primary (virtual machine rocky9-a)
 ```bash
 # Add a new product on the primary
 sudo -u postgres psql -d shop -c "INSERT INTO products (name, price) VALUES ('Bread', 1.50);"
 ```
 
 
-## Test on replica on pg-replica (in virtual machine 2)
+## Test on replica on pg-replica (virtual machine rocky9-b)
 ```bash
 # The new row must already be here
 sudo -u postgres psql -d shop -c "SELECT * FROM products ORDER BY id;"
@@ -1734,19 +1734,19 @@ sudo virsh snapshot-create-as rocky9-b clean-09-replication
 
 ## 09 Part 2 pg-primary stops, incidents simulation and promote the replica
 
-### Check on pg-primary (in virtual machine 1)
+### Check on pg-primary (virtual machine rocky9-a)
 ```bash
 # Expected: the replica 192.168.122.29 in state "streaming"
 sudo -u postgres psql -c "SELECT client_addr, state, replay_lsn FROM pg_stat_replication;"
 ```
 
-### Stop on pg-primary (in virtual machine 1)
+### Stop on pg-primary (virtual machine rocky9-a)
 ```bash
 # Stop PostgreSQL on the primary (simulates a failure; a hard crash with kill -9 comes in step 12)
 sudo systemctl stop postgresql-18
 ```
 
-### Checks on pg-replica (in virtual machine 2)
+### Checks on pg-replica (virtual machine rocky9-b)
 ```bash
 # Last lines of the log: the connection to the primary is lost, the replica keeps trying to reconnect
 sudo tail -5 /var/lib/pgsql/18/data/log/$(sudo ls -t /var/lib/pgsql/18/data/log | head -1)
@@ -1756,7 +1756,7 @@ sudo -u postgres psql -c "SELECT pg_is_in_recovery();"
 ```
 
 
-### Promote on pg-replica (in virtual machine 2)
+### Promote on pg-replica (virtual machine rocky9-b)
 ```bash
 # Promote the replica to a primary
 sudo -u postgres psql -c "SELECT pg_promote();"
@@ -1777,7 +1777,7 @@ sudo ls /var/lib/pgsql/18/data/standby.signal
 
 
 
-### pg-primary become new Replica on pg-replica (in virtual machine 2)
+### pg-primary become new Replica on pg-replica (virtual machine rocky9-b)
 ```bash
 # Checkpoint after promotion: pg_rewind needs it when the source is a promoted replica
 sudo -u postgres psql -c "CHECKPOINT;"
@@ -1794,7 +1794,7 @@ sudo systemctl reload postgresql-18
 sudo -u postgres psql -c "SELECT pg_create_physical_replication_slot('pg_primary');"
 ```
 
-### Move the last data that is not synchronized on pg-primary (in virtual machine 1)
+### Move the last data that is not synchronized on pg-primary (virtual machine rocky9-a)
 ```bash
 # The old primary must still be stopped (expected: inactive)
 systemctl is-active postgresql-18
@@ -1813,7 +1813,7 @@ unset PGPASSWORD
 
 
 
-### pg-primary starts as replica on pg-primary (in virtual machine 1)
+### pg-primary starts as replica on pg-primary (virtual machine rocky9-a)
 ```bash
 # Marker file: tells PostgreSQL to start as a replica
 sudo -u postgres touch /var/lib/pgsql/18/data/standby.signal
@@ -1845,7 +1845,7 @@ sudo -u postgres psql -d shop -c "SELECT * FROM products ORDER BY id;"
 sudo -u postgres psql -c "SELECT pg_drop_replication_slot('replica1');"
 ```
 
-### Check the streaming on Replica (in virtual machine 2)
+### Check the streaming on pg-replica (virtual machine rocky9-b)
 ```bash
 # The old primary 192.168.122.28 must appear here in state "streaming"
 sudo -u postgres psql -c "SELECT client_addr, state, sent_lsn, replay_lsn FROM pg_stat_replication;"
@@ -1862,6 +1862,509 @@ sudo virsh snapshot-create-as rocky9-a clean-09-failover
 sudo virsh snapshot-create-as rocky9-b clean-09-failover
 ```
 
+# 12 - Failure drills
+
+```text
+Machine	                IP	            Role
+pg-replica (rocky9-b)	192.168.122.29	main server
+pg-primary (rocky9-a)	192.168.122.28	replica
+```
+
+## Start in this sequence
+```bash
+sudo virsh list --all
+sudo virsh start rocky9-b
+sudo virsh start rocky9-a
+```
+
+## Situation 1 - human failore in pg_hba.conf on pg-replica (virtual machine rocky9-b)
+```bash
+# Expected: f (not a replica) and the replica 192.168.122.28 in state "streaming"
+sudo -u postgres psql -c "SELECT pg_is_in_recovery();"
+sudo -u postgres psql -c "SELECT client_addr, state FROM pg_stat_replication;"
+
+# The habit of every DBA: a backup copy before touching the file
+sudo -u postgres cp /var/lib/pgsql/18/data/pg_hba.conf /var/lib/pgsql/18/data/pg_hba.conf.bak
+
+# The accident: a typo in the database name of the shop rule (shop -> shopp)
+sudo -u postgres sed -i -E 's/^(host\s+)shop(\s+shop_app)/\1shopp\2/' /var/lib/pgsql/18/data/pg_hba.conf
+sudo systemctl reload postgresql-18
+```
+
+### Try to connect and get data on (Arch linux at host machine)
+```bash
+# FATAL: no pg_hba.conf entry for host "192.168.122.1", user "shop_app", database "shop"
+psql -h 192.168.122.29 -U shop_app -d shop -c "SELECT count(*) FROM products;"
+```
+
+### on pg-replica (virtual machine rocky9-b)
+```bash
+# The same message is in the log
+sudo tail -5 /var/lib/pgsql/18/data/log/$(sudo ls -t /var/lib/pgsql/18/data/log | head -1)
+
+# The rules as PostgreSQL reads them now: look at the database column of the shop_app line
+sudo -u postgres psql -c "SELECT line_number, database, user_name, address, error FROM pg_hba_file_rules WHERE address LIKE '192.168%';"
+
+# What exactly changed compared with the backup
+sudo diff /var/lib/pgsql/18/data/pg_hba.conf.bak /var/lib/pgsql/18/data/pg_hba.conf
+
+
+# Repair -----
+# Restore the file from the backup, reload, remove the backup copy
+sudo -u postgres cp /var/lib/pgsql/18/data/pg_hba.conf.bak /var/lib/pgsql/18/data/pg_hba.conf
+sudo systemctl reload postgresql-18
+sudo -u postgres rm /var/lib/pgsql/18/data/pg_hba.conf.bak
+```
+
+### Try to connect and get data on (Arch linux at host machine)
+```bash
+# FATAL: no pg_hba.conf entry for host "192.168.122.1", user "shop_app", database "shop"
+psql -h 192.168.122.29 -U shop_app -d shop -c "SELECT count(*) FROM products;"
+```
+
+
+## Situation 2 - PostgreSQL process is down (This is power off equivalent )
+
+### Preparation on pg-primary (virtual machine rocky9-a)
+```bash
+# Cut the replica off from the primary: an empty connection string stops streaming (it simulates a network failure)
+sudo -u postgres psql -c "ALTER SYSTEM SET primary_conninfo = '';"
+sudo -u postgres psql -c "SELECT pg_reload_conf();"
+
+# Wait about 10 seconds. No WAL receiver anymore (expected: 0 rows)
+sudo -u postgres psql -c "SELECT status FROM pg_stat_wal_receiver;"
+
+# The last WAL position the replica has received
+sudo -u postgres psql -c "SELECT pg_last_wal_receive_lsn(), pg_last_wal_replay_lsn();"
+```
+
+### on pg-replica (virtual machine rocky9-b)
+```bash
+# After a crash an old primary must never start by itself (two servers accepting writes = split brain)
+sudo systemctl disable postgresql-18
+
+# The last order: committed on the primary, it never reaches the replica
+sudo -u postgres psql -d shop -c "INSERT INTO products (name, price) VALUES ('Last order', 5.55);"
+
+# Remember the WAL position and the time of this commit
+sudo -u postgres psql -c "SELECT pg_current_wal_lsn(), now();"
+```
+
+### on (Arch linux at host machine)
+```bash
+# Power cut: the VM stops instantly, like pulling the plug (it does not delete the VM)
+sudo virsh destroy rocky9-b
+```
+
+### on pg-primary (virtual machine rocky9-a)
+```bash
+# Still a replica (expected: t)
+sudo -u postgres psql -c "SELECT pg_is_in_recovery();"
+
+# The last order is NOT here (expected: 0 rows)
+sudo -u postgres psql -d shop -c "SELECT * FROM products WHERE name = 'Last order';"
+
+# Last transaction applied here and its time
+sudo -u postgres psql -c "SELECT pg_last_wal_replay_lsn(), pg_last_xact_replay_timestamp();"
+```
+
+### on (Arch linux at host machine)
+```bash
+sudo virsh start rocky9-b
+```
+
+### on pg-replica (virtual machine rocky9-b)
+```bash
+# PostgreSQL must not be running (expected: inactive)
+systemctl is-active postgresql-18
+
+# Control file: "in production" means it was not shut down cleanly
+sudo -u postgres /usr/pgsql-18/bin/pg_controldata /var/lib/pgsql/18/data | grep -E "cluster state|Latest checkpoint location|REDO WAL file"
+
+# The WAL files on the separate disk
+sudo ls -l /pgwal/18
+
+# The records after the last position the replica received (0/F0023B0), only data changes and commits
+sudo -u postgres /usr/pgsql-18/bin/pg_waldump -p /pgwal/18 -s 0/F0023B0 00000002000000000000000F | grep -E "INSERT|UPDATE|DELETE|COMMIT"
+```
+
+### Power is back: on pg-replica (virtual machine rocky9-b)
+```bash
+# Power is back: start it, it recovers from its own WAL
+sudo systemctl start postgresql-18
+sudo grep -E "not properly shut down|redo starts|redo done|ready to accept" /var/lib/pgsql/18/data/log/$(sudo ls -t /var/lib/pgsql/18/data/log | head -1) | tail -4
+
+# The last order must be here
+sudo -u postgres psql -d shop -c "SELECT * FROM products WHERE name = 'Last order';"
+
+# Put the auto-start back
+sudo systemctl enable postgresql-18
+```
+
+### Return the network for replication on pg-primary (virtual machine rocky9-a)
+```bash
+read -s -p "replicator password: " RPW; echo
+sudo -u postgres psql -c "ALTER SYSTEM SET primary_conninfo = 'user=replicator password=$RPW host=192.168.122.29 port=5432';"
+unset RPW
+sudo -u postgres psql -c "SELECT pg_reload_conf();"
+
+
+# 10 seconds sleep
+
+
+# Expected: streaming
+sudo -u postgres psql -c "SELECT status FROM pg_stat_wal_receiver;"
+# Expected: the order is here now
+sudo -u postgres psql -d shop -c "SELECT * FROM products WHERE name = 'Last order';"
+```
+
+### on pg-replica (virtual machine rocky9-b)
+```bash
+# Expected: streaming, sent_lsn equal to replay_lsn
+sudo -u postgres psql -c "SELECT client_addr, state, sent_lsn, replay_lsn FROM pg_stat_replication;"
+```
+
+
+## Switch roles of two servers for usefulness
+
+### on pg-replica (virtual machine rocky9-b)
+```bash
+# Clean stop: it first sends everything, including the shutdown checkpoint, to the replica
+sudo systemctl stop postgresql-18
+```
+
+### on pg-primary (virtual machine rocky9-a)
+```bash
+# Everything received and applied? The two positions must be equal
+sudo -u postgres psql -c "SELECT pg_last_wal_receive_lsn(), pg_last_wal_replay_lsn();"
+
+# Promote it: it becomes the primary again
+sudo -u postgres psql -c "SELECT pg_promote();"
+
+# Expected: f
+sudo -u postgres psql -c "SELECT pg_is_in_recovery();"
+
+# Checkpoint after promotion
+sudo -u postgres psql -c "CHECKPOINT;"
+
+# The slot for the replica (it was dropped earlier, so create it again)
+sudo -u postgres psql -c "SELECT pg_create_physical_replication_slot('replica1');"
+```
+
+### on pg-replica (virtual machine rocky9-b)
+```bash
+# Its old settings from the first replication are still in the file: host .28 and slot replica1 (password hidden)
+sudo grep -E "^primary_" /var/lib/pgsql/18/data/postgresql.auto.conf | sed 's/password=[^ ]* /password=*** /'
+
+# Marker file: start as a replica
+sudo -u postgres touch /var/lib/pgsql/18/data/standby.signal
+
+# Start it
+sudo systemctl start postgresql-18
+
+# Expected: t, and status streaming
+sudo -u postgres psql -c "SELECT pg_is_in_recovery();"
+sudo -u postgres psql -c "SELECT status FROM pg_stat_wal_receiver;"
+
+# The log shows that it follows the new timeline (3)
+sudo grep -E "new timeline|new target timeline|started streaming" /var/lib/pgsql/18/data/log/$(sudo ls -t /var/lib/pgsql/18/data/log | head -1) | tail -3
+```
+
+### on pg-primary (virtual machine rocky9-a)
+```bash
+# Expected: 192.168.122.29 in state streaming, equal positions
+sudo -u postgres psql -c "SELECT client_addr, state, sent_lsn, replay_lsn FROM pg_stat_replication;"
+```
+
+### Cleaning
+### on pg-primary (virtual machine rocky9-a)
+
+```bash
+# Leftover settings from the time it was a replica
+sudo -u postgres psql -c "ALTER SYSTEM RESET primary_conninfo;"
+sudo -u postgres psql -c "ALTER SYSTEM RESET primary_slot_name;"
+sudo -u postgres psql -c "SELECT pg_reload_conf();"
+```
+
+### on pg-replica (virtual machine rocky9-b)
+```bash
+# See which slots exist; "pg_primary" was made for the time it was the primary
+sudo -u postgres psql -c "SELECT slot_name, active FROM pg_replication_slots;"
+
+# Drop the unused slot, otherwise it holds WAL
+sudo -u postgres psql -c "SELECT pg_drop_replication_slot('pg_primary');"
+```
+
+### Snapshots on (Arch linux at host machine)
+```bash
+# Stop the replica first, then the primary, and wait until both are really off
+sudo virsh shutdown rocky9-b
+while sudo virsh domstate rocky9-b | grep -q running; do sleep 2; done
+sudo virsh shutdown rocky9-a
+while sudo virsh domstate rocky9-a | grep -q running; do sleep 2; done
+
+# Snapshots of both (same name: they are one pair)
+sudo virsh snapshot-create-as rocky9-a clean-12-roles-restored
+sudo virsh snapshot-create-as rocky9-b clean-12-roles-restored
+
+# Check that both exist
+sudo virsh snapshot-list rocky9-a
+sudo virsh snapshot-list rocky9-b
+
+# Start the primary first, then the replica
+sudo virsh start rocky9-a
+sudo virsh start rocky9-b
+```
+
+
+## Situation 3 - Replica off > Primary get filled up and block
+
+### on pg-primary (virtual machine rocky9-a)
+```bash
+# Free space on the WAL disk and how many WAL files exist now
+df -h /pgwal
+sudo ls /pgwal/18 | wc -l
+
+# The slot: active = t, and how much WAL it retains
+sudo -u postgres psql -c "SELECT slot_name, active, pg_size_pretty(pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn)) AS retained FROM pg_replication_slots;"
+```
+
+### on pg-replica (virtual machine rocky9-b)
+```bash
+# Replica goes away; the slot on the primary stays
+sudo systemctl stop postgresql-18
+```
+
+### on pg-primary (virtual machine rocky9-a)
+```bash
+# Expected: active = f
+sudo -u postgres psql -c "SELECT slot_name, active, pg_size_pretty(pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn)) AS retained FROM pg_replication_slots;"
+```
+
+### Load and watch on pg-primary (virtual machine rocky9-a)
+```bash
+# Write about 500 MB of WAL (500 messages of 1 MB each)
+sudo -u postgres psql -c "SELECT count(*) FROM (SELECT pg_logical_emit_message(false, 'fill', repeat('x', 1024*1024)) FROM generate_series(1, 500)) s;"
+
+# Force a checkpoint: normally this would let old WAL be recycled
+sudo -u postgres psql -c "CHECKPOINT;"
+
+# Now look at the same three things as before
+df -h /pgwal
+sudo ls /pgwal/18 | wc -l
+sudo -u postgres psql -c "SELECT slot_name, active, pg_size_pretty(pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn)) AS retained FROM pg_replication_slots;"
+```
+
+### Disk fill up on pg-primary (virtual machine rocky9-a)
+```bash
+    # Optional, in a second terminal: watch the disk fill every 2 seconds
+    watch -n 2 df -h /pgwal
+```
+
+```bash
+# Write about 4 GB of WAL: the disk will run out before this finishes
+sudo -u postgres psql -c "SELECT count(*) FROM (SELECT pg_logical_emit_message(false, 'fill', repeat('x', 1024*1024)) FROM generate_series(1, 4000)) s;"
+```
+
+```bash
+# Disk state
+df -h /pgwal
+
+# Service state (systemd may keep trying to start it)
+sudo systemctl status postgresql-18 --no-pager | head -15
+
+# What PostgreSQL itself says
+sudo tail -n 15 /var/lib/pgsql/18/data/log/$(sudo ls -t /var/lib/pgsql/18/data/log | head -1)
+```
+
+### Give more space on pg-primary (virtual machine rocky9-a)
+```bash
+# Stop the restart loop while we fix the disk
+sudo systemctl stop postgresql-18
+
+# Free space in the volume group (column VFree)
+sudo vgs vg_pgwal
+
+# Grow the volume by 500 MB and the XFS filesystem with it (-r), online
+sudo lvextend -r -L +500M /dev/vg_pgwal/lv_pgwal
+df -h /pgwal
+
+# Start again: crash recovery can now finish
+sudo systemctl start postgresql-18
+sudo -u postgres psql -c "SELECT slot_name, active, pg_size_pretty(pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn)) AS retained FROM pg_replication_slots;"
+```
+
+### Release the slot with WAL in it on pg-primary (virtual machine rocky9-a)
+```bash
+# Server is healthy and writable: expect f
+sudo -u postgres psql -c "SELECT pg_is_in_recovery();"
+
+# Drop the slot: the primary no longer has to keep WAL for the replica
+sudo -u postgres psql -c "SELECT pg_drop_replication_slot('replica1');"
+
+# Checkpoint: old WAL files can now be removed or recycled
+sudo -u postgres psql -c "CHECKPOINT;"
+
+# Disk and file count again
+df -h /pgwal
+sudo ls /pgwal/18 | wc -l
+```
+
+### Set limit to slot and then get lost on pg-primary (virtual machine rocky9-a)
+```bash
+# A slot may hold at most 1 GB of WAL; beyond that the slot is dropped as "lost", the primary survives
+sudo -u postgres psql -c "ALTER SYSTEM SET max_slot_wal_keep_size = '1GB';"
+sudo -u postgres psql -c "SELECT pg_reload_conf();"
+
+# Confirm the setting is active
+sudo -u postgres psql -c "SHOW max_slot_wal_keep_size;"
+```
+
+### Create new Replica on pg-replica (virtual machine rocky9-b)
+```bash
+# Make sure PostgreSQL is stopped here
+sudo systemctl stop postgresql-18
+
+# Empty the old data directory and the WAL directory (the folders themselves stay)
+sudo find /var/lib/pgsql/18/data -mindepth 1 -delete
+sudo find /pgwal/18 -mindepth 1 -delete
+
+# Fresh copy from the primary: -R writes standby.signal and primary_conninfo, -C -S creates the slot replica1
+# It asks for the password of the role replicator: type it, do not paste it in the chat
+sudo -u postgres /usr/pgsql-18/bin/pg_basebackup -h 192.168.122.28 -U replicator -W -D /var/lib/pgsql/18/data --waldir=/pgwal/18 -X stream -R -C -S replica1 -P
+
+# Start as a replica
+sudo systemctl start postgresql-18
+
+# Expected: t and streaming
+sudo -u postgres psql -c "SELECT pg_is_in_recovery();"
+sudo -u postgres psql -c "SELECT status FROM pg_stat_wal_receiver;"
+```
+
+### on pg-primary (virtual machine rocky9-a)
+```bash
+# Expected: the replica 192.168.122.29 streaming, and the slot replica1 active with small retained WAL
+sudo -u postgres psql -c "SELECT client_addr, state, sent_lsn, replay_lsn FROM pg_stat_replication;"
+sudo -u postgres psql -c "SELECT slot_name, active, wal_status, pg_size_pretty(pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn)) AS retained FROM pg_replication_slots;"
+```
+
+## Situation 4 - Restore database for time
+
+### on (Arch linux at host machine)
+```bash
+# Which backups do we already have
+ls -lh ~/pg-backups
+```
+
+### on pg-primary (virtual machine rocky9-a)
+```bash
+# Databases and their size
+sudo -u postgres psql -c "\l+ shop"
+
+# Tables in the shop database, with row counts for later comparison
+sudo -u postgres psql -d shop -c "SELECT schemaname, relname, n_live_tup FROM pg_stat_user_tables ORDER BY 1, 2;"
+```
+
+### New dump on pg-primary (virtual machine rocky9-a)
+```bash
+# Real row counts before the "incident"
+sudo -u postgres psql -d shop -c "SELECT 'products' AS tbl, count(*) FROM public.products UNION ALL SELECT 'orders', count(*) FROM sales.orders;"
+
+# Columns of the orders table (needed for the next step)
+sudo -u postgres psql -d shop -c "\d sales.orders"
+
+# Fresh custom-format dump; the redirect is done by your own shell, so the file is yours
+sudo -u postgres pg_dump -Fc shop > ~/shop_2026-12-22.dump
+ls -lh ~/shop_2026-12-22.dump
+```
+
+### on (Arch linux at host machine)
+```bash
+# Take the dump to the backup folder and lock its permissions
+scp pg-primary:shop_2026-12-22.dump ~/pg-backups/
+chmod 600 ~/pg-backups/shop_2026-12-22.dump
+ls -lh ~/pg-backups
+```
+
+### on pg-primary (virtual machine rocky9-a)
+```bash 
+# The copy on the VM is no longer needed
+rm ~/shop_2026-12-22.dump
+```
+
+### on pg-primary (virtual machine rocky9-a)
+```bash
+# A new order AFTER the dump (copies product_id from an existing order, so no guessing)
+sudo -u postgres psql -d shop -c "INSERT INTO sales.orders (product_id, qty) SELECT product_id, 1 FROM sales.orders LIMIT 1;"
+sudo -u postgres psql -d shop -c "SELECT count(*) FROM sales.orders;"
+```
+
+### Incident ------
+```bash
+# THE INCIDENT: someone drops the database by mistake (FORCE kicks out any open connections)
+sudo -u postgres psql -c "DROP DATABASE shop WITH (FORCE);"
+date
+
+# Confirm: the database is gone
+sudo -u postgres psql -c "\l"
+```
+
+### on pg-replica (virtual machine rocky9-b)
+```bash
+# Expected: shop is gone here too, the DROP was replicated
+sudo -u postgres psql -c "\l"
+```
+
+### on (Arch linux at host machine)
+```bash
+# Take the fresh dump to the VM
+scp ~/pg-backups/shop_2026-12-22.dump pg-primary:
+```
+
+### on pg-primary (virtual machine rocky9-a)
+```bash
+# Restore: -C recreates the database with its original owner and privileges, then loads the data
+# The file is read by your own shell (stdin), so postgres does not need access to your home
+sudo -u postgres pg_restore -C -d postgres --exit-on-error < ~/shop_2026-12-22.dump
+
+# After a restore the planner statistics are empty: refresh them
+sudo -u postgres psql -d shop -c "ANALYZE;"
+
+# Stop the clock
+date
+
+# Check: database, owner and privileges are back, and the data
+sudo -u postgres psql -c "\l shop"
+sudo -u postgres psql -d shop -c "SELECT 'products' AS tbl, count(*) FROM public.products UNION ALL SELECT 'orders', count(*) FROM sales.orders;"
+
+# Clean up the dump on the VM
+rm ~/shop_2026-12-22.dump
+```
+
+### on pg-replica (virtual machine rocky9-b)
+```bash
+sudo -u postgres psql -d shop -c "SELECT count(*) FROM sales.orders;"
+```
+
+### on (Arch linux at host machine)
+```bash
+systemctl is-active sshd
+ls /etc/ssh/sshd_config.d/99-pgarchive.conf
+```
+
+### Snapshots on (Arch linux at host machine)
+```bash
+# Snapshots of both (same name: they are one pair)
+sudo virsh snapshot-create-as rocky9-a clean-12-failure-drills
+sudo virsh snapshot-create-as rocky9-b clean-12-failure-drills
+
+# Check that both exist
+sudo virsh snapshot-list rocky9-a
+sudo virsh snapshot-list rocky9-b
+```
+
+
+
 
 ```bash
 
@@ -1890,17 +2393,4 @@ sudo virsh snapshot-create-as rocky9-b clean-09-failover
 ```bash
 
 ```
-```bash
-
-```
-```bash
-
-```
-```bash
-
-```
-```bash
-
-```
-
 

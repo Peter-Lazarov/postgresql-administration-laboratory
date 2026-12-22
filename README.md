@@ -89,13 +89,19 @@ Arch Linux host (KVM/libvirt)
   - `pg_stat_activity`, `pg_stat_replication`, `pg_stat_statements`, logs
 - [ ] [11 - Upgrades]
   - Minor updates with dnf, major upgrade with `pg_upgrade`
-- [ ] [12 - Failure drills]
-  - Full disk caused by WAL, killed primary, wrong `pg_hba.conf`,
-    lost replica, restoring from backup under time pressure
+- [x] [12 - Failure drills]
+  - Wrong `pg_hba.conf` (typo in the database name): diagnosed from the log and `pg_hba_file_rules`, fixed from a backup copy
+  - `kill -9` of the postmaster: systemd restart, crash recovery, no data lost
+  - Power cut with an unreplicated commit: compared WAL positions on both sides, the last commit was missing on the replica until the primary came back
+  - Full WAL disk: an unused replication slot kept WAL until `/pgwal` was 100%, the primary could not start; fixed with `lvextend -r`, dropped the slot, rebuilt the replica; prevention: `max_slot_wal_keep_size`
+  - `DROP DATABASE shop`: restored from a `pg_dump -Fc` with `pg_restore -C` in about 2.5 minutes; the replica is not a backup (the DROP replicated), and orders made after the dump were lost
+
 
 ## Problems and solutions
 /var/lib/pgsql #get labels automatically (restorecon)
 /pgwal and /pgbackup are not standart paths for this semanage fcontext + restorecon
 
-
-
+## Lessons learned
+- Do not name replication nodes by role (`pg-primary`, `pg-replica`): roles swap after a failover or switchover and the names start to lie. Use neutral names (`pg01`, `pg02`) and track the current roles separately.
+- A replication slot with no consumer keeps WAL forever and can fill the WAL disk and stop the primary. Set `max_slot_wal_keep_size`, monitor `pg_replication_slots` and disk usage, and never delete files from `pg_wal` by hand.
+- A replica is not a backup: destructive commands replicate. A dump restores only up to the moment it was taken; to recover newer data you need continuous WAL archiving (PITR) kept switched on.
