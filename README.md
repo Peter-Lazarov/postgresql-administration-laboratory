@@ -10,15 +10,15 @@ automation normally does behind the scenes.
 | Host       | Arch Linux, ThinkPad T14 Gen 1 (i5, 16 GB RAM)     |
 | Hypervisor | KVM + libvirt + virt-manager                       |
 | Guest OS   | Rocky Linux 9.9 (minimal install)                  |
-| Database   | PostgreSQL from the official PGDG repository (version: 18.7) |
+| Database   | PostgreSQL from the official PGDG repository (version: 18.7) and then version: 19.0, upgraded from 18.7 |
 | VM sizing (pg-primary) | 2 vCPU, 4 GB RAM, 15 GB system disk, 10 GB data disk, 5 GB WAL disk |
 | VM sizing (pg-replica) | 2 vCPU, 4 GB RAM, 10 GB system disk, 10 GB data disk, 5 GB WAL disk |
 
 ## Topology
 ```
 Arch Linux host (KVM/libvirt)
-├── pg-primary   Rocky 9   PostgreSQL 18 primary (192.168.122.28)
-├── pg-replica   Rocky 9   PostgreSQL 18 streaming standby (192.168.122.29)
+├── pg-primary   Rocky 9   PostgreSQL 19 primary (192.168.122.28)
+├── pg-replica   Rocky 9   PostgreSQL 19 streaming standby (192.168.122.29)
 └── ~/pg-backups on the host: backups and WAL archive, outside the VMs and the repository
 ```
 
@@ -91,8 +91,10 @@ Arch Linux host (KVM/libvirt)
   - Daily checks: `pg_stat_activity` (who is connected, `idle in transaction`), `pg_blocking_pids()` finds who blocks whom, `pg_terminate_backend()` ends the culprit; prevention with `idle_in_transaction_session_timeout`
   - Replica configuration: `ALTER SYSTEM` settings are local to each server, so the logging, `pg_stat_statements` and timeout settings were applied on the replica too (contrib package first, then restart)
 
-- [ ] [11 - Upgrades]
-  - Minor updates with dnf, major upgrade with `pg_upgrade`
+- [x] [11 - Upgrades]
+  - Minor update: both nodes put on 18.6 with `dnf downgrade`, then updated to 18.7 with `dnf update`, replica first, then the primary; the package restarts the service by itself, so the maintenance window starts at the update, not at a manual restart
+  - Major upgrade 18 -> 19 with `pg_upgrade --link`: new empty cluster with the same `initdb` options, `--check` dry run, real upgrade in link mode (seconds, the old cluster is unusable afterwards), configuration copied by hand, statistics rebuilt with `vacuumdb`, extensions updated, replica rebuilt with `pg_basebackup`, old cluster and packages removed, repository switched from 18 to 19
+
 - [x] [12 - Failure drills]
   - Wrong `pg_hba.conf` (typo in the database name): diagnosed from the log and `pg_hba_file_rules`, fixed from a backup copy
   - `kill -9` of the postmaster: systemd restart, crash recovery, no data lost
@@ -110,5 +112,6 @@ Arch Linux host (KVM/libvirt)
 - A replication slot with no consumer keeps WAL forever and can fill the WAL disk and stop the primary. Set `max_slot_wal_keep_size`, monitor `pg_replication_slots` and disk usage, and never delete files from `pg_wal` by hand.
 - A replica is not a backup: destructive commands replicate. A dump restores only up to the moment it was taken; to recover newer data you need continuous WAL archiving (PITR) kept switched on.
 - ALTER SYSTEM write into postgresql.auto.conf on particular server, it doesn't replicate
-
+- `pg_upgrade` moves the data only: configuration files and statistics are not carried over and a physical replica is not upgraded, it is rebuilt. After the upgrade, switch the package repository to the new major version, or the new cluster never receives updates.
+- `pg_basebackup` copies the primary's `postgresql.auto.conf` to the replica, including node-specific settings such as `listen_addresses`: check them after every rebuild.
 
