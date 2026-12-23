@@ -1862,6 +1862,323 @@ sudo virsh snapshot-create-as rocky9-a clean-09-failover
 sudo virsh snapshot-create-as rocky9-b clean-09-failover
 ```
 
+# 10 - Maintenance and monitoring
+
+## Logging: who did what on pg-primary (virtual machine rocky9-a)
+```bash
+# Current values
+sudo -u postgres psql -c "SELECT name, setting FROM pg_settings WHERE name IN ('log_line_prefix','log_statement','log_min_duration_statement');"
+
+# Every log line starts with: time [process] user@database app=application host=client address
+sudo -u postgres psql -c "ALTER SYSTEM SET log_line_prefix = '%m [%p] %u@%d app=%a host=%h ';"
+
+# Log all structure-changing commands (CREATE, ALTER, DROP): the answer to "who dropped it"
+sudo -u postgres psql -c "ALTER SYSTEM SET log_statement = 'ddl';"
+
+# Log every query slower than half a second, with its time
+sudo -u postgres psql -c "ALTER SYSTEM SET log_min_duration_statement = '500ms';"
+
+sudo -u postgres psql -c "SELECT pg_reload_conf();"
+```
+
+```bash
+# Test: PGAPPNAME sets the application name (what real programs set themselves)
+sudo -u postgres env PGAPPNAME=test_tool psql -c "CREATE DATABASE audit_test;"
+sudo -u postgres env PGAPPNAME=test_tool psql -c "DROP DATABASE audit_test;"
+sudo -u postgres env PGAPPNAME=test_tool psql -c "SELECT pg_sleep(1);"
+
+# Check the log: user, database, application and command are visible
+sudo grep -E "audit_test|pg_sleep" /var/lib/pgsql/18/data/log/$(sudo ls -t /var/lib/pgsql/18/data/log | head -1)
+```
+
+## Slow queries - pg_stat_statements on pg-primary (virtual machine rocky9-a)
+```bash
+# Is the extension package installed? If not, install it (it is part of the contrib package)
+rpm -q postgresql18-contrib || sudo dnf install -y postgresql18-contrib
+
+# What is preloaded now (empty is expected)
+sudo -u postgres psql -c "SHOW shared_preload_libraries;"
+
+
+# Preload the library at server start (this setting needs a restart, not just a reload)
+sudo -u postgres psql -c "ALTER SYSTEM SET shared_preload_libraries = 'pg_stat_statements';"
+sudo systemctl restart postgresql-18
+
+# Confirm it is loaded, and that the replica came back by itself
+sudo -u postgres psql -c "SHOW shared_preload_libraries;"
+sudo -u postgres psql -c "SELECT client_addr, state FROM pg_stat_replication;"
+
+# Create the extension in the shop database (it provides the pg_stat_statements view)
+sudo -u postgres psql -d shop -c "CREATE EXTENSION pg_stat_statements;"
+
+# Start counting from zero (for example before a test)
+sudo -u postgres psql -d shop -c "SELECT pg_stat_statements_reset();"
+```
+
+### Make load on pg-primary (virtual machine rocky9-a)
+```bash
+# 20 identical quick queries, 2 queries that differ only in the constant, and one slow query
+for i in $(seq 1 20); do sudo -u postgres psql -d shop -qt -c "SELECT count(*) FROM public.products;" > /dev/null; done
+sudo -u postgres psql -d shop -c "SELECT * FROM sales.orders WHERE id = 1;"
+sudo -u postgres psql -d shop -c "SELECT * FROM sales.orders WHERE id = 2;"
+sudo -u postgres psql -d shop -c "SELECT pg_sleep(1);"
+
+# The top 5 queries by total time: how many calls, total and average milliseconds
+sudo -u postgres psql -d shop -c "SELECT calls, round(total_exec_time::numeric,1) AS total_ms, round(mean_exec_time::numeric,1) AS mean_ms, left(query,50) AS query FROM pg_stat_statements ORDER BY total_exec_time DESC LIMIT 5;"
+```
+```bash
+# The replica should be back by now (it reconnects on its own within seconds) - expect 192.168.122.29 | streaming |
+sudo -u postgres psql -c "SELECT client_addr, state, sent_lsn, replay_lsn FROM pg_stat_replication;"
+```
+
+###
+```bash
+## Common slow-query causes (typical numbers, illustrative)
+| Cause                                              | Typical slow time                    | After the fix       | Fix                                          |
+|---                                                 |                                   ---|                  ---|                                           ---|
+| Missing index (Seq Scan on 5M rows)                | 1.5 - 3 s                            | 0.1 - 1 ms          | `CREATE INDEX`; check with `EXPLAIN ANALYZE` |
+| N+1 queries (1 query + 100 more per page)          | 100 - 200 ms per page (100 x 1-2 ms) | 2 - 5 ms (one JOIN) | fix in the application: JOIN or batch |
+| Stale statistics / bloat (no ANALYZE or VACUUM)    | 0.5 - 2 s (was 10 ms)                | back to ~10 ms      | `ANALYZE` / `VACUUM`; check autovacuum |
+| Returning too much (`SELECT *`, no LIMIT, 1M rows) | 5 - 30 s                             | 1 - 5 ms            | only needed columns, `LIMIT`, pagination |
+| Waiting on a lock (`idle in transaction`)          | 3 ms work + 30 - 60 s waiting        | 3 ms                | find the blocker in `pg_stat_activity`, end it, fix the application |
+
+## When to fix and when to leave it
+| One execution | Decision |
+|---            |       ---|
+| under 10 ms   | great, leave it |
+| 10 - 100 ms   | normal, leave it (unless called thousands of times per second) |
+| 100 ms - 1 s  | noticeable: fix if it is frequent or on a user-facing page |
+| over 1 s      | fix it |
+| over 10 s     | urgent: timeouts and angry users |
+
+Rule: look at total time (calls x mean), not only at mean.
+- 30 ms x 3 calls = 0.09 s total: ignore.
+- 2 ms x 5,000,000 calls = 10,000 s total: top of the list, fix it.
+```
+
+## Missing index on pg-primary (virtual machine rocky9-a)
+```bash
+# Scratch database for the demo (dropped at the end)
+sudo -u postgres psql -c "CREATE DATABASE index_demo;"
+
+# 3 million customers, each with a unique email (takes a few seconds)
+sudo -u postgres psql -d index_demo -c "CREATE TABLE customers AS SELECT g AS id, md5(g::text) || '@example.com' AS email FROM generate_series(1, 3000000) g;"
+
+# Fresh statistics, like after a real data load
+sudo -u postgres psql -d index_demo -c "ANALYZE customers;"
+
+# Search one customer by email, WITHOUT an index: ANALYZE runs the query and shows how it was done
+sudo -u postgres psql -d index_demo -c "EXPLAIN (ANALYZE) SELECT * FROM customers WHERE email = md5('777777') || '@example.com';"
+```
+
+```bash
+# Same query again, now that the data is in memory (fair baseline)
+sudo -u postgres psql -d index_demo -c "EXPLAIN (ANALYZE) SELECT * FROM customers WHERE email = md5('777777') || '@example.com';"
+
+# Create the index on the email column (a few seconds)
+sudo -u postgres psql -d index_demo -c "CREATE INDEX customers_email_idx ON customers (email);"
+
+# The same query, now WITH the index
+sudo -u postgres psql -d index_demo -c "EXPLAIN (ANALYZE) SELECT * FROM customers WHERE email = md5('777777') || '@example.com';"
+
+# The price of an index: disk space
+sudo -u postgres psql -d index_demo -c "SELECT pg_size_pretty(pg_relation_size('customers')) AS table_size, pg_size_pretty(pg_relation_size('customers_email_idx')) AS index_size;"
+
+# Result
+Parallel Seq Scan 133 ms - pages readed ~ 28 000
+Index Scan 0.094 ms - pages readed 5
+
+# price for index 
+# - is 194 mb for table 242 mb
+# - every insert and update must maintain the index and this makes slower queries, for this index is good in id, email columns where have many searches
+
+# Cleanup: the scratch database is no longer needed (the replica follows)
+sudo -u postgres psql -c "DROP DATABASE index_demo;"
+```
+
+## VACUUM, ANALYZE and autovacuum
+
+
+### Step 1: Bloat on pg-primary (virtual machine rocky9-a)
+```bash
+# Scratch database; the table has autovacuum switched off so it does not interfere with the demo
+sudo -u postgres psql -c "CREATE DATABASE vacuum_demo;"
+sudo -u postgres psql -d vacuum_demo -c "CREATE TABLE items WITH (autovacuum_enabled = false) AS SELECT g AS id, 0 AS counter FROM generate_series(1, 1000000) g;"
+sudo -u postgres psql -d vacuum_demo -c "ANALYZE items;"
+
+# State BEFORE: table size, live and dead rows
+sudo -u postgres psql -d vacuum_demo -c "SELECT pg_size_pretty(pg_relation_size('items')) AS size, n_live_tup, n_dead_tup FROM pg_stat_user_tables WHERE relname = 'items';"
+
+# Update every row once (the table still has the same 1 million rows after it)
+sudo -u postgres psql -d vacuum_demo -c "UPDATE items SET counter = counter + 1;"
+
+# State AFTER (statistics can lag by a second, repeat if dead rows show 0)
+sudo -u postgres psql -d vacuum_demo -c "SELECT pg_size_pretty(pg_relation_size('items')) AS size, n_live_tup, n_dead_tup FROM pg_stat_user_tables WHERE relname = 'items';"
+
+```
+
+### Step 2: `VACUUM` and reuse of free space on pg-primary (virtual machine rocky9-a)
+```bash
+# Clean up: dead rows become free space inside the table
+sudo -u postgres psql -d vacuum_demo -c "VACUUM items;"
+
+# State: dead rows gone; does the size shrink? (watch it)
+sudo -u postgres psql -d vacuum_demo -c "SELECT pg_size_pretty(pg_relation_size('items')) AS size, n_live_tup, n_dead_tup FROM pg_stat_user_tables WHERE relname = 'items';"
+
+# Update everything again
+sudo -u postgres psql -d vacuum_demo -c "UPDATE items SET counter = counter + 1;"
+
+# Did the table grow again, or did it reuse the freed space?
+sudo -u postgres psql -d vacuum_demo -c "SELECT pg_size_pretty(pg_relation_size('items')) AS size, n_live_tup, n_dead_tup FROM pg_stat_user_tables WHERE relname = 'items';"
+```
+
+### Step 3: VACUUM FULL: give the space back to the disk on pg-primary (virtual machine rocky9-a)
+```bash
+# Rewrite the whole table into a new compact file and return the space to the operating system
+# WARNING: it takes an exclusive lock: nobody can read or write the table while it runs
+sudo -u postgres psql -d vacuum_demo -c "VACUUM FULL items;"
+
+# Size now: back to the real data size?
+sudo -u postgres psql -d vacuum_demo -c "SELECT pg_size_pretty(pg_relation_size('items')) AS size, n_live_tup, n_dead_tup FROM pg_stat_user_tables WHERE relname = 'items';"
+```
+
+### Step 4: autovacuum does it by itself
+```bash
+# The dead-rows counter is only an estimate; ANALYZE refreshes it (expect 0)
+sudo -u postgres psql -d vacuum_demo -c "ANALYZE items;"
+sudo -u postgres psql -d vacuum_demo -c "SELECT n_live_tup, n_dead_tup FROM pg_stat_user_tables WHERE relname = 'items';"
+
+# autovacuum settings: on/off, how often it wakes up, and the trigger (threshold + scale factor x rows)
+sudo -u postgres psql -c "SELECT name, setting FROM pg_settings WHERE name IN ('autovacuum','autovacuum_naptime','autovacuum_vacuum_threshold','autovacuum_vacuum_scale_factor');"
+
+# Switch autovacuum back on for this table and create 1 million dead rows again
+sudo -u postgres psql -d vacuum_demo -c "ALTER TABLE items SET (autovacuum_enabled = true);"
+sudo -u postgres psql -d vacuum_demo -c "UPDATE items SET counter = counter + 1;"
+
+# Wait and watch: autovacuum should clean the table on its own (no VACUUM command from us)
+sleep 90
+sudo -u postgres psql -d vacuum_demo -c "SELECT last_autovacuum, n_dead_tup FROM pg_stat_user_tables WHERE relname = 'items';"
+```
+### Step 5: Cleanup
+```bash
+# The scratch database is no longer needed (the replica follows)
+sudo -u postgres psql -c "DROP DATABASE vacuum_demo;"
+```
+
+### Note: autovacuum on very large tables
+
+The default rule (`autovacuum_vacuum_threshold + autovacuum_vacuum_scale_factor x rows`, i.e. 50 + 0.2 x rows) works well for small tables. On a huge table (100 million rows) 20 million dead rows must pile up before autovacuum cleans it. So for large tables the scale factor is lowered for that table only:
+
+```sql
+-- Clean this table when about 2% of its rows are dead (instead of 20%)
+ALTER TABLE big_table SET (autovacuum_vacuum_scale_factor = 0.02);
+```
+
+## Daily checks - what does the server doing 
+### Step 1: Who is connected and how big is everything on pg-primary (virtual machine rocky9-a)
+```bash
+# Connections right now: who, to which database, from which application, doing what
+sudo -u postgres psql -c "SELECT pid, usename, datname, application_name AS app, client_addr, state, left(query, 40) AS query FROM pg_stat_activity WHERE backend_type = 'client backend';"
+
+# Connections limit, connections count
+# How many connections per state, and the limit
+sudo -u postgres psql -c "SELECT state, count(*) FROM pg_stat_activity WHERE backend_type = 'client backend' GROUP BY state;"
+sudo -u postgres psql -c "SHOW max_connections;"
+
+# Size of each database
+sudo -u postgres psql -c "SELECT datname, pg_size_pretty(pg_database_size(datname)) AS size FROM pg_database ORDER BY pg_database_size(datname) DESC;"
+```
+
+### Step 2: A stuck transaction blocks everyone 
+### on pg-primary (virtual machine rocky9-a) terminal A
+```bash
+# Open a transaction and touch one row, but do NOT finish it
+sudo -u postgres psql -d shop
+```
+```sql
+BEGIN;
+UPDATE sales.orders SET qty = qty WHERE id = 1;
+-- leave this window as it is: no COMMIT
+```
+
+### on pg-primary (virtual machine rocky9-a) terminal B
+```bash
+# The same row from another session: it has to wait for A
+sudo -u postgres psql -d shop -c "UPDATE sales.orders SET qty = qty WHERE id = 1;"
+```
+
+### on pg-primary (virtual machine rocky9-a) terminal C
+```bash
+# Who is waiting, and who blocks them
+sudo -u postgres psql -d shop -c "SELECT pid, pg_blocking_pids(pid) AS blocked_by, state, wait_event_type, wait_event, now() - query_start AS waiting FROM pg_stat_activity WHERE cardinality(pg_blocking_pids(pid)) > 0;"
+
+# The culprit: a transaction that is open but doing nothing
+sudo -u postgres psql -d shop -c "SELECT pid, usename, state, now() - xact_start AS transaction_age, left(query, 40) AS last_query FROM pg_stat_activity WHERE state = 'idle in transaction';"
+```
+
+### Step 3: End the blocker
+### on pg-primary (virtual machine rocky9-a) terminal B
+```bash
+# End the idle-in-transaction session 2351 (use the pid from the output above)
+# pg_cancel_backend would not help here: there is no running query to cancel, only an open transaction
+sudo -u postgres psql -c "SELECT pg_terminate_backend(2351);"
+
+# Nobody should be blocked or idle in transaction any more (expect 0 rows in both)
+sudo -u postgres psql -d shop -c "SELECT pid FROM pg_stat_activity WHERE cardinality(pg_blocking_pids(pid)) > 0 OR state = 'idle in transaction';"
+
+# Prevention: the server ends any session that sits idle in a transaction for more than 10 minutes
+sudo -u postgres psql -c "ALTER SYSTEM SET idle_in_transaction_session_timeout = '10min';"
+sudo -u postgres psql -c "SELECT pg_reload_conf();"
+```
+
+### on pg-primary (virtual machine rocky9-a) terminal A
+```bash
+SELECT 1;
+```
+
+### on pg-primary (virtual machine rocky9-a)
+```bash
+# Expected: only shop, shop_restore, laboratory, postgres, template0, template1 (no index_demo, vacuum_demo, audit_test)
+sudo -u postgres psql -c "\l" | cut -d'|' -f1
+```
+
+## Keep the replica configuration in sync with the primary 
+### on pg-replica (virtual machine rocky9-b)
+```bash
+# The library file comes from the contrib package: it must be installed BEFORE preloading it, or the server will not start
+rpm -q postgresql18-contrib || sudo dnf install -y postgresql18-contrib
+
+# Same settings as on the primary (ALTER SYSTEM is local to this machine and is not replicated)
+sudo -u postgres psql -c "ALTER SYSTEM SET log_line_prefix = '%m [%p] %u@%d app=%a host=%h ';"
+sudo -u postgres psql -c "ALTER SYSTEM SET log_statement = 'ddl';"
+sudo -u postgres psql -c "ALTER SYSTEM SET log_min_duration_statement = '500ms';"
+sudo -u postgres psql -c "ALTER SYSTEM SET idle_in_transaction_session_timeout = '10min';"
+sudo -u postgres psql -c "ALTER SYSTEM SET shared_preload_libraries = 'pg_stat_statements';"
+
+# The preloaded library needs a restart (the extension itself is already here: it was replicated)
+sudo systemctl restart postgresql-18
+
+# Check: settings are active, and pg_stat_statements works on the replica
+sudo -u postgres psql -c "SELECT name, setting FROM pg_settings WHERE name IN ('shared_preload_libraries','log_statement','log_min_duration_statement','idle_in_transaction_session_timeout');"
+sudo -u postgres psql -d shop -c "SELECT count(*) FROM pg_stat_statements;"
+```
+
+### on pg-primary (virtual machine rocky9-a)
+```bash
+# The replica must be back in streaming state
+sudo -u postgres psql -c "SELECT client_addr, state, sent_lsn, replay_lsn FROM pg_stat_replication;"
+```
+### Snapshots
+```bash
+# Snapshots of both (same name: they are one pair)
+sudo virsh snapshot-create-as rocky9-a clean-10-maintenance
+sudo virsh snapshot-create-as rocky9-b clean-10-maintenance
+
+# Check that both exist
+sudo virsh snapshot-list rocky9-a
+sudo virsh snapshot-list rocky9-b
+```
+
 # 12 - Failure drills
 
 ```text
@@ -2362,35 +2679,3 @@ sudo virsh snapshot-create-as rocky9-b clean-12-failure-drills
 sudo virsh snapshot-list rocky9-a
 sudo virsh snapshot-list rocky9-b
 ```
-
-
-
-
-```bash
-
-```
-```bash
-
-```
-```bash
-
-```
-```bash
-
-```
-```bash
-
-```
-```bash
-
-```
-```bash
-
-```
-```bash
-
-```
-```bash
-
-```
-

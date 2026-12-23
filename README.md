@@ -10,16 +10,16 @@ automation normally does behind the scenes.
 | Host       | Arch Linux, ThinkPad T14 Gen 1 (i5, 16 GB RAM)     |
 | Hypervisor | KVM + libvirt + virt-manager                       |
 | Guest OS   | Rocky Linux 9.9 (minimal install)                  |
-| Database   | PostgreSQL from the official PGDG repository (version: TBD) |
+| Database   | PostgreSQL from the official PGDG repository (version: 18.7) |
 | VM sizing (pg-primary) | 2 vCPU, 4 GB RAM, 15 GB system disk, 10 GB data disk, 5 GB WAL disk |
-| Backup server (pg-backup) | 1 vCPU, 2 GB RAM, 10 GB backup disk |
+| VM sizing (pg-replica) | 2 vCPU, 4 GB RAM, 10 GB system disk, 10 GB data disk, 5 GB WAL disk |
 
 ## Topology
 ```
 Arch Linux host (KVM/libvirt)
-├── pg-primary   Rocky 9   PostgreSQL primary
-├── pg-replica   Rocky 9   PostgreSQL standby (planned)
-└── pg-backup    Rocky 9   Backup and WAL archive server (planned)
+├── pg-primary   Rocky 9   PostgreSQL 18 primary (192.168.122.28)
+├── pg-replica   Rocky 9   PostgreSQL 18 streaming standby (192.168.122.29)
+└── ~/pg-backups on the host: backups and WAL archive, outside the VMs and the repository
 ```
 
 ## Roadmap
@@ -30,10 +30,10 @@ Arch Linux host (KVM/libvirt)
     - `vda`: `/`, OS and PostgreSQL binaries (Rocky is ~2.2 GB after update, 12-15 GB is enough)
     - `vdb` 10 GB: `/var/lib/pgsql`, data directory
     - `vdc` 5 GB: `/pgwal`, WAL (`initdb --waldir`)
-  - Backups live on a separate server (pg-backup, 10 GB disk `/pgbackup`), created later
+  - Backups live on the host
   - Extending a logical volume online, snapshot of the clean state
 
-- [x] [02 - Install Postgre]
+- [x] [02 - Install PostgreSQL]
   - Official PGDG repository for Rocky 9, built-in PostgreSQL module disabled
   - PostgreSQL 18 chosen: mature release (19 is only weeks old). Repositories of the other versions are disabled, so the major version cannot change by accident
   - `postgresql18-server` installed with dnf; the service is installed but not initialized or started
@@ -82,11 +82,15 @@ Arch Linux host (KVM/libvirt)
   - `pg_basebackup -R -C -S replica1`: copies the cluster, creates the replication slot, writes `standby.signal`
   - Verified: `pg_stat_replication` (streaming), a row inserted on the primary appears on the replica, writes on the replica are refused
   - Failover: primary stopped, replica promoted with `pg_promote()` (timeline 2), it accepts writes
-  - Old primary returned as a replica of the new one (`pg_rewind` reported no rewind needed after a clean stop, `standby.signal`, new slot); roles swapped, hostnames did not
-  
-- [ ] [10 - Maintenance and monitoring]
-  - VACUUM, autovacuum, ANALYZE, REINDEX
-  - `pg_stat_activity`, `pg_stat_replication`, `pg_stat_statements`, logs
+  - Old primary returned as a replica of the new one (`pg_rewind` reported no rewind needed after a clean stop, `standby.signal`, new slot); roles swapped, hostnames did not, later switched back with a planned switchover (clean stop of the new primary, pg_promote on the old one)
+
+- [x] [10 - Maintenance and monitoring]
+  - Logging: `log_line_prefix` with user, database, application and host; `log_statement = 'ddl'` records every CREATE/ALTER/DROP; `log_min_duration_statement` records slow queries
+  - Slow queries: `pg_stat_statements` finds the costly ones (check total time, not only average); `EXPLAIN (ANALYZE)` shows how a query runs; a missing index on 3M rows turned 133 ms (Seq Scan) into 0.09 ms (Index Scan), at the cost of 194 MB of disk
+  - Vacuum: `UPDATE`/`DELETE` leave dead rows; a 1M-row table doubled from 35 MB to 70 MB after one `UPDATE`; `VACUUM` frees the space inside the table (no shrink, no growth on the next update), `VACUUM FULL` returns it to the disk (exclusive lock); `autovacuum` cleaned the table by itself within a minute
+  - Daily checks: `pg_stat_activity` (who is connected, `idle in transaction`), `pg_blocking_pids()` finds who blocks whom, `pg_terminate_backend()` ends the culprit; prevention with `idle_in_transaction_session_timeout`
+  - Replica configuration: `ALTER SYSTEM` settings are local to each server, so the logging, `pg_stat_statements` and timeout settings were applied on the replica too (contrib package first, then restart)
+
 - [ ] [11 - Upgrades]
   - Minor updates with dnf, major upgrade with `pg_upgrade`
 - [x] [12 - Failure drills]
@@ -105,3 +109,6 @@ Arch Linux host (KVM/libvirt)
 - Do not name replication nodes by role (`pg-primary`, `pg-replica`): roles swap after a failover or switchover and the names start to lie. Use neutral names (`pg01`, `pg02`) and track the current roles separately.
 - A replication slot with no consumer keeps WAL forever and can fill the WAL disk and stop the primary. Set `max_slot_wal_keep_size`, monitor `pg_replication_slots` and disk usage, and never delete files from `pg_wal` by hand.
 - A replica is not a backup: destructive commands replicate. A dump restores only up to the moment it was taken; to recover newer data you need continuous WAL archiving (PITR) kept switched on.
+- ALTER SYSTEM write into postgresql.auto.conf on particular server, it doesn't replicate
+
+
